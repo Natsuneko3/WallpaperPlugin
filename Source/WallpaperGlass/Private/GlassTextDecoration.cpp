@@ -1,6 +1,6 @@
 #include "GlassTextDecoration.h"
 
-#include "SWallpaperGlassSurface.h"
+#include "SLiquidGlassNodeSurface.h"
 #include "WallpaperGlassSettings.h"
 #include "Layout/Children.h"
 #include "Widgets/Input/SEditableText.h"
@@ -49,7 +49,7 @@ namespace
 	{
 	public:
 		SLATE_BEGIN_ARGS(SGlassTextTint) {}
-			SLATE_ARGUMENT(TSharedPtr<SWallpaperGlassSurface>, Surface)
+			SLATE_ARGUMENT(TSharedPtr<SLiquidGlassNodeSurface>, Surface)
 			SLATE_DEFAULT_SLOT(FArguments, Content)
 		SLATE_END_ARGS()
 
@@ -65,7 +65,6 @@ namespace
 				// Preserve collapsed numeric display fields when their editor becomes visible.
 				return Visibility == EVisibility::Visible ? EVisibility::SelfHitTestInvisible : Visibility;
 			}));
-			ForceVolatile(true);
 		}
 
 		void DetachText()
@@ -87,7 +86,7 @@ namespace
 		}
 
 	private:
-		TWeakPtr<SWallpaperGlassSurface> Surface;
+		TWeakPtr<SLiquidGlassNodeSurface> Surface;
 	};
 }
 
@@ -96,7 +95,7 @@ FGlassTextDecoration::~FGlassTextDecoration()
 	Restore();
 }
 
-void FGlassTextDecoration::Update(const TSharedRef<SWidget>& Root, const TSharedRef<SWallpaperGlassSurface>& Surface)
+void FGlassTextDecoration::Update(const TSharedRef<SWidget>& Root, const TSharedRef<SLiquidGlassNodeSurface>& Surface)
 {
 	Entries.RemoveAll([](const FEntry& Entry)
 	{
@@ -106,9 +105,9 @@ void FGlassTextDecoration::Update(const TSharedRef<SWidget>& Root, const TShared
 	Visit(Root, Surface);
 }
 
-void FGlassTextDecoration::Visit(const TSharedRef<SWidget>& Owner, const TSharedRef<SWallpaperGlassSurface>& Surface)
+void FGlassTextDecoration::Visit(const TSharedRef<SWidget>& Owner, const TSharedRef<SLiquidGlassNodeSurface>& Surface)
 {
-	if (Owner->GetType() == TEXT("SGlassTextTint") || Owner->GetType() == TEXT("SWallpaperGlassSurface"))
+	if (Owner->GetType() == TEXT("SGlassTextTint") || Owner->GetType() == TEXT("SLiquidGlassNodeSurface"))
 	{
 		return;
 	}
@@ -130,6 +129,17 @@ void FGlassTextDecoration::Visit(const TSharedRef<SWidget>& Owner, const TShared
 		const auto Wrapper = SNew(SGlassTextTint).Surface(Surface)[Child];
 		Slot->AttachWidget(Wrapper);
 		Entries.Add({Owner, Child, Wrapper});
+	}
+}
+
+void FGlassTextDecoration::InvalidatePaint()
+{
+	for (const FEntry& Entry : Entries)
+	{
+		if (Entry.Wrapper.IsValid())
+		{
+			Entry.Wrapper->Invalidate(EInvalidateWidgetReason::Paint);
+		}
 	}
 }
 

@@ -104,6 +104,7 @@ void FWallPaperModule::ShutdownModule()
 		return;
 	}
 	bStarted = false;
+	bRetriedStartupMedia = false;
 	FTSTicker::RemoveTicker(RefreshTicker);
 	RefreshTicker.Reset();
 	if (TSharedPtr<FTimerManager> TimerManager = EditorTimerManager.Pin())
@@ -180,6 +181,7 @@ bool FWallPaperModule::OnSettingsModified()
 		RefreshWallpapers();
 	}
 	EditorStyleSettings->bUseGrid = Settings->EditorUseGrid;
+	StyleApplier->MakeGraphPanelTransparent();
 	StyleApplier->ApplyMenuBackground(Settings->Menu_Background);
 	StyleApplier->ApplyThemeColors(Settings->StyleColors);
 	StyleApplier->ApplyWindowOpacity(Settings->EditorOpacity, Settings->PanelOpacity);
@@ -244,7 +246,16 @@ void FWallPaperModule::ApplySelection(EWallpaperTarget Target)
 	}
 	if (!Resource)
 	{
-		UE_LOG(LogWallpaper, Warning, TEXT("Could not open wallpaper: %s"), *Item->ResourcePath);
+		if (Item->bIsVideo && !bRetriedStartupMedia && !GIsRunning)
+		{
+			// Media player factories / MediaModule time source finish initializing at the tail of EngineLoop::Init.
+			bRetriedStartupMedia = true;
+			QueueWallpaperRefresh();
+		}
+		else
+		{
+			UE_LOG(LogWallpaper, Warning, TEXT("Could not open wallpaper: %s"), *Item->ResourcePath);
+		}
 		return;
 	}
 	const float Opacity = Target == EWallpaperTarget::Editor ? Settings->EditorOpacity : Settings->PanelOpacity;

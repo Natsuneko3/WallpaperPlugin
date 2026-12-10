@@ -63,6 +63,7 @@ private:
 	bool bLastUseVideo = false;
 	bool bUsingProjectTextures = true;
 	bool bReloadVideos = false;
+	bool bRetriedStartupMedia = false;
 	bool bOriginalUseGrid = false;
 	bool bStarted = false;
 };

@@ -1,0 +1,351 @@
+// Copyright NatsuNeko. All Rights Reserved.
+
+/*=============================================================================
+	LiquidGlassNode.usf
+	Instanced Liquid Glass node renderer (one draw call per graph panel).
+
+	FLiquidGlassNodeVS : vertex-buffer-less instanced quad, 6 vertices per node,
+	                     inflated to cover soft shadow + 12% pull stretch.
+	FLiquidGlassNodePS : 1~2 taps in flat center / dispersion=0; 3~6 taps on beveled rim
+	                     - bent() edge refraction + proportional (1-d / 1 / 1+d) 3-tap RGB prism dispersion
+	                     - Clear (BlurStrength=0 / TintVeil 0..1) & Frosted glass coherent dispersion
+	                     - Tinted semantic glass header
+	                     - 1px asymmetric dual-light optical bevel
+	                     - click-point inner glow (uGlow)
+	                     - local inverse SDF deformation (DeformInvMat) for pull stretch / press
+	                     - soft outer shadow (0 taps)
+
+	Permutation LIQUID_GLASS_SIMPLIFIED = 1 : MediumDetail path (1~2 taps).
+=============================================================================*/
+
+#include "/Plugin/WallpaperGlass/Private/LiquidGlassCommon.ush"
+
+#ifndef LIQUID_GLASS_SIMPLIFIED
+	#define LIQUID_GLASS_SIMPLIFIED 0
+#endif
+
+// ---------------------------------------------------------------------------
+// Parameters (FLiquidGlassNodeParameters in LiquidGlassShaders.h)
+// ---------------------------------------------------------------------------
+
+float4x4 ElementsViewProjection;       // Slate ElementsMatrix (row-vector convention)
+StructuredBuffer<uint4> NodeBuffer;    // 4 uint4 per FGlassNodeDrawData (64 bytes)
+
+float4 CapturedRect;                   // (MinX, MinY, 1/Width, 1/Height) render-target px
+float4 SnapshotUVRect;                 // capture UV -> snapshot UV : (MinU, MinV, SizeU, SizeV)
+float4 SnapshotUVBounds;               // (MinU, MinV, MaxU, MaxV)
+float4 BlurredUVBounds;                // (MinU, MinV, MaxU, MaxV)
+
+float4 AbsorptionColor;
+float4 InnerGlowColor;
+
+float4 OpticsParams0;                  // RefractionPx, EdgeWidthPx, ChromaticDispersion, DispersionMaxPx
+float4 OpticsParams1;                  // BlurStrength, BevelHighlightStrength, ShadowSpreadPx, ShadowOpacity
+float4 OpticsParams2;                  // SquircleExponent, GlowRadiusNorm, GlowStrength, DiagnosticUndistorted (0/1)
+float4 ColorParams;                    // SourceDecodeGamma, OutputEncodeInvGamma, PanelLOD, Unused0
+
+Texture2D SnapshotTexture;
+Texture2D BlurredTexture;
+SamplerState BilinearClampSampler;
+
+#define RefractionPx            OpticsParams0.x
+#define EdgeWidthPx             OpticsParams0.y
+#define ChromaticDispersion     OpticsParams0.z
+#define DispersionMaxPx         OpticsParams0.w
+#define BlurStrength            OpticsParams1.x
+#define BevelHighlightStrength  OpticsParams1.y
+#define ShadowSpreadPx          OpticsParams1.z
+#define ShadowOpacity           OpticsParams1.w
+#define SquircleExponent        OpticsParams2.x
+#define GlowRadiusNorm          OpticsParams2.y
+#define GlowStrength            OpticsParams2.z
+#define DiagnosticUndistorted   OpticsParams2.w
+#define SourceDecodeGamma       ColorParams.x
+#define OutputEncodeInvGamma    ColorParams.y
+
+FLiquidGlassNode LG_LoadNodeFromBuffer(uint InstanceId)
+{
+	const uint Base = InstanceId * LG_FLOAT4_PER_NODE;
+	return LG_DecodeNode(NodeBuffer[Base + 0u], NodeBuffer[Base + 1u], NodeBuffer[Base + 2u], NodeBuffer[Base + 3u]);
+}
+
+/** Quad inflation (px) covering the soft shadow tail, press offset, pull shift and 12% stretch. */
+float LG_ComputeQuadPad(FLiquidGlassNode Node)
+{
+	const float ShiftPad = max(abs(Node.PullShiftPx.x), abs(Node.PullShiftPx.y));
+	const float DeformDelta =
+		abs(Node.DeformInvMat.x - 1.0) + abs(Node.DeformInvMat.y) +
+		abs(Node.DeformInvMat.z)       + abs(Node.DeformInvMat.w - 1.0);
+	// Cover up to 16% half-size axial stretch even for large nodes; zero extra pad at rest.
+	const float StretchPad = (DeformDelta > 1e-4)
+		? max(LG_STRETCH_PAD_PX, 0.08 * max(Node.RectMinSize.z, Node.RectMinSize.w))
+		: 0.0;
+	const float ShadowPad = ShadowSpreadPx * 1.6 + 6.0 * Node.ZoomFactor;
+	return ShadowPad + StretchPad + ShiftPad;
+}
+
+// ---------------------------------------------------------------------------
+// Vertex shader
+// ---------------------------------------------------------------------------
+
+void LiquidGlassNodeVS(
+	in uint VertexId : SV_VertexID,
+	in uint InstanceId : SV_InstanceID,
+	out float2 OutLocalPosPx : TEXCOORD0,
+	out nointerpolation uint OutInstanceId : TEXCOORD1,
+	out float4 OutPosition : SV_POSITION)
+{
+	const FLiquidGlassNode Node = LG_LoadNodeFromBuffer(InstanceId);
+
+	// Corner order: (0,0) (1,0) (0,1) | (1,0) (1,1) (0,1)
+	float2 CornerUV;
+	CornerUV.x = (VertexId == 1u || VertexId == 3u || VertexId == 4u) ? 1.0 : 0.0;
+	CornerUV.y = (VertexId == 2u || VertexId == 4u || VertexId == 5u) ? 1.0 : 0.0;
+
+	const float Pad = LG_ComputeQuadPad(Node);
+	const float2 PosPx = Node.RectMinSize.xy - Pad + CornerUV * (Node.RectMinSize.zw + 2.0 * Pad);
+
+	OutPosition   = mul(float4(PosPx, 0.0, 1.0), ElementsViewProjection);
+	OutLocalPosPx = PosPx - (Node.RectMinSize.xy + Node.RectMinSize.zw * 0.5);
+	OutInstanceId = InstanceId;
+
+	// LowDetail / LowestDetail nodes are drawn by Slate's FSlateRoundedBoxBrush fallback: collapse the quad.
+	const bool bSkip = (Node.LOD <= LG_LOD_LOW) || (Node.RectMinSize.z <= 0.0) || (Node.RectMinSize.w <= 0.0);
+	if (bSkip)
+	{
+		OutPosition = float4(0.0, 0.0, 0.0, 1.0);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Pixel shader helpers
+// ---------------------------------------------------------------------------
+
+// Normalized 3-band prism spectral weights (per-channel sum == float3(1, 1, 1) so uniform colors stay invariant).
+// Slight spectral cone overlap softens 1px contrast steps into an Apple Liquid Glass prism micro-fringe.
+static const float3 LG_PrismWeightRed   = float3(0.90, 0.10, 0.00);
+static const float3 LG_PrismWeightGreen = float3(0.10, 0.80, 0.10);
+static const float3 LG_PrismWeightBlue  = float3(0.00, 0.10, 0.90);
+
+float3 LG_SampleSharp(float2 CaptureUV)
+{
+	const float2 UV = clamp(SnapshotUVRect.xy + CaptureUV * SnapshotUVRect.zw, SnapshotUVBounds.xy, SnapshotUVBounds.zw);
+	return LG_DecodeGamma(Texture2DSampleLevel(SnapshotTexture, BilinearClampSampler, UV, 0).rgb, SourceDecodeGamma);
+}
+
+float4 LG_SampleBlurRaw(float2 CaptureUV)
+{
+	return Texture2DSampleLevel(BlurredTexture, BilinearClampSampler, clamp(CaptureUV, BlurredUVBounds.xy, BlurredUVBounds.zw), 0);
+}
+
+float3 LG_SampleBlur(float2 CaptureUV)
+{
+	return LG_DecodeGamma(LG_SampleBlurRaw(CaptureUV).rgb, SourceDecodeGamma);
+}
+
+/** 3-tap (1-d / 1 / 1+d) chromatic dispersion on the full-resolution snapshot (red weaker, green center, blue stronger). */
+float3 LG_SampleSharpDispersed(float2 CenterCaptureUV, float2 DispCaptureUV)
+{
+	const float3 SampleRed   = LG_SampleSharp(CenterCaptureUV - DispCaptureUV);
+	const float3 SampleGreen = LG_SampleSharp(CenterCaptureUV);
+	const float3 SampleBlue  = LG_SampleSharp(CenterCaptureUV + DispCaptureUV);
+	return SampleRed * LG_PrismWeightRed + SampleGreen * LG_PrismWeightGreen + SampleBlue * LG_PrismWeightBlue;
+}
+
+/** 3-tap (1-d / 1 / 1+d) chromatic dispersion on the Dual-Kawase blur pyramid. */
+float3 LG_SampleBlurDispersed(float2 CenterCaptureUV, float2 DispCaptureUV)
+{
+	const float3 SampleRed   = LG_SampleBlur(CenterCaptureUV - DispCaptureUV);
+	const float3 SampleGreen = LG_SampleBlur(CenterCaptureUV);
+	const float3 SampleBlue  = LG_SampleBlur(CenterCaptureUV + DispCaptureUV);
+	return SampleRed * LG_PrismWeightRed + SampleGreen * LG_PrismWeightGreen + SampleBlue * LG_PrismWeightBlue;
+}
+
+// ---------------------------------------------------------------------------
+// Pixel shader
+// ---------------------------------------------------------------------------
+
+void LiquidGlassNodePS(
+	in float2 LocalPosPx : TEXCOORD0,
+	in nointerpolation uint InstanceId : TEXCOORD1,
+	in float4 SvPosition : SV_POSITION,
+	out float4 OutColor : SV_Target0)
+{
+	const FLiquidGlassNode Node = LG_LoadNodeFromBuffer(InstanceId);
+
+	const float2 RectSize = max(Node.RectMinSize.zw, 1.0);
+	const float2 HalfSize = Node.RectMinSize.zw * 0.5;
+	const float  Zoom     = Node.ZoomFactor;
+
+	// 1) Local inverse deformation: only the glass shell SDF is deformed, never the child widgets.
+	const float2 PDef = LG_DeformLocal(LocalPosPx, Node);
+
+	// 2) Squircle SDF + analytic normal.
+	const FLiquidGlassSDF Shell = LG_SquircleSDF(PDef, HalfSize, Node.CornerRadiusPx, SquircleExponent);
+	const float  Sdf    = Shell.Distance;
+	const float2 Normal = Shell.Normal;
+	const float  AA     = max(fwidth(Sdf), 0.75);
+	const float  Mask   = 1.0 - smoothstep(-AA, AA, Sdf);
+
+	// 3) Soft outer shadow (0 taps).
+	float ShadowAlpha = 0.0;
+	if (DiagnosticUndistorted <= 0.5 && ShadowOpacity > 1e-4 && ShadowSpreadPx > 1e-3)
+	{
+		const float2 ShadowP = PDef - float2(0.0, lerp(6.0, 2.0, Node.PressAlpha) * Zoom);
+		const float  SdfShadow = max(LG_SquircleSDF(ShadowP, HalfSize, Node.CornerRadiusPx, SquircleExponent).Distance, 0.0);
+		ShadowAlpha = exp(-SdfShadow / max(ShadowSpreadPx * 0.42, 1.0)) * ShadowOpacity * (1.0 - Mask);
+		// Fade the tail before it reaches the inflated quad border (no hard cut at the quad edge).
+		ShadowAlpha *= 1.0 - smoothstep(ShadowSpreadPx * 1.15, ShadowSpreadPx * 1.55 + 1.0, SdfShadow);
+	}
+
+	if (Mask <= 0.001 && ShadowAlpha <= 0.002)
+	{
+		discard;
+	}
+
+	if (Mask <= 0.001)
+	{
+		// Exterior soft shadow only (premultiplied blend: OutRGB + DestRGB * (1 - OutAlpha)).
+		OutColor = float4(0.0, 0.0, 0.0, saturate(ShadowAlpha));
+		return;
+	}
+
+	// Snapshot-space UV of this pixel (snapshot covers exactly CapturedRect).
+	const float2 InvCaptured = CapturedRect.zw;
+	const float2 BaseUV = (SvPosition.xy - CapturedRect.xy) * InvCaptured;
+
+	if (DiagnosticUndistorted > 0.5)
+	{
+		// Pass-through: an aligned pipeline renders this invisibly over the original pixels.
+		const float3 Passthrough = LG_SampleSharp(BaseUV);
+		const float  DiagAlpha   = Mask * Node.GlassOpacity;
+		OutColor = float4(LG_EncodeGamma(Passthrough, OutputEncodeInvGamma) * DiagAlpha, DiagAlpha);
+		return;
+	}
+
+	// 4) bent() edge lens profile + Apple Liquid Glass 3-tap chromatic dispersion.
+	const float EdgeDist = max(-Sdf, 0.0);
+	const float EdgeBand = saturate(1.0 - EdgeDist / max(EdgeWidthPx * Zoom, 1.0));
+
+	float3 Transmitted;
+	bool bFullPath = false;
+
+#if !LIQUID_GLASS_SIMPLIFIED
+	bFullPath = (Node.LOD >= LG_LOD_DEFAULT);
+	if (bFullPath)
+	{
+		const float  LensRing        = smoothstep(0.55, 1.0, EdgeBand);
+		const float  BentFactor      = sin(EdgeBand * LG_HALF_PI) * EdgeBand * (1.0 + 0.12 * LensRing);
+		const float  RefractLenPx    = BentFactor * RefractionPx * Zoom;
+		const float2 RefractOffsetPx = -Normal * RefractLenPx;
+		const float2 RefractUV       = RefractOffsetPx * InvCaptured;
+		const float2 CenterUV        = BaseUV + RefractUV;
+
+		// Concentrate prism dispersion on the curved outer bevel; 0 across the flat center & inner bevel toe.
+		// Proportional (1 - d, 1, 1 + d) offsets ensure red bends weaker, green stays centered, blue bends stronger.
+		const float  DispersionRim   = smoothstep(0.15, 0.90, EdgeBand);
+		const float  DispersionFrac  = min(ChromaticDispersion * 0.50 * DispersionRim, 0.65);
+		float        DispSpreadPx    = min(RefractLenPx * DispersionFrac, DispersionMaxPx * Zoom * DispersionRim);
+
+		// Symmetric panel-border margin clamp: converge R/G/B smoothly at CapturedRect borders to avoid black rims or clamp color bleed.
+		const float2 CaptureSizePx   = rcp(max(InvCaptured, 1e-6));
+		const float2 CenterInCapPx   = (SvPosition.xy - CapturedRect.xy) + RefractOffsetPx;
+		const float  BorderMarginPx  = min(
+			min(CenterInCapPx.x, CaptureSizePx.x - CenterInCapPx.x),
+			min(CenterInCapPx.y, CaptureSizePx.y - CenterInCapPx.y)) - 1.0;
+		DispSpreadPx = min(DispSpreadPx, max(BorderMarginPx, 0.0));
+
+		// Flat interior, Refraction=0, or ChromaticDispersion=0 skip multi-channel taps cleanly (1~2 taps total).
+		const bool   bDisperse = (DispSpreadPx > 0.04);
+		const float2 DispUV    = (-Normal * DispSpreadPx) * InvCaptured;
+
+		float FrostMix = saturate(BlurStrength * lerp(0.88, 0.52, EdgeBand * EdgeBand) * lerp(0.55, 1.0, Node.TintVeil));
+		FrostMix *= 1.0 - 0.35 * LensRing;
+
+		float3 ColSharp = 0.0;
+		if (FrostMix < 0.999)
+		{
+			ColSharp = bDisperse ? LG_SampleSharpDispersed(CenterUV, DispUV) : LG_SampleSharp(CenterUV);
+		}
+
+		float3 ColBlur = 0.0;
+		if (FrostMix > 0.001)
+		{
+			ColBlur = bDisperse ? LG_SampleBlurDispersed(CenterUV, DispUV) : LG_SampleBlur(CenterUV);
+		}
+
+		Transmitted = lerp(ColSharp, ColBlur, FrostMix);
+	}
+	else
+#endif
+	{
+		// MediumDetail: no refraction offset, no dispersion; 1~2 taps.
+		const float3 ColBlur = LG_SampleBlur(BaseUV);
+		if (BlurStrength >= 0.99)
+		{
+			Transmitted = ColBlur;
+		}
+		else
+		{
+			const float3 ColSharp = LG_SampleSharp(BaseUV);
+			const float FrostMix = saturate(BlurStrength * 0.88 * lerp(0.55, 1.0, Node.TintVeil));
+			Transmitted = lerp(ColSharp, ColBlur, FrostMix);
+		}
+	}
+
+	// 5) Clear (TintVeil 0..1) body + Tinted semantic header.
+	const float3 ClearGlass = Transmitted * AbsorptionColor.rgb;
+	const float3 VeilColor  = float3(0.08, 0.09, 0.12);
+	const float3 BodyColor  = lerp(ClearGlass, lerp(ClearGlass * 0.55, VeilColor, 0.45), Node.TintVeil);
+
+	float HeaderMask = 0.0;
+	const bool bTintedHeader = ((Node.Flags & LG_FLAG_TINTED_HEADER) != 0u) && ((Node.Flags & LG_FLAG_COMPACT_PILL) == 0u) && (Node.HeaderRatio > 0.0);
+	if (bTintedHeader)
+	{
+		const float LocalV = saturate((PDef.y + HalfSize.y) / RectSize.y);
+		const float Edge = AA / RectSize.y;
+		HeaderMask = 1.0 - smoothstep(Node.HeaderRatio - Edge, Node.HeaderRatio + Edge, LocalV);
+	}
+	const float3 TintedHeaderColor = lerp(Transmitted * (0.45 + 0.55 * Node.HeaderColor), Node.HeaderColor, 0.36 + 0.24 * Node.TintVeil);
+	float3 GlassColor = lerp(BodyColor, TintedHeaderColor, HeaderMask);
+
+	// 6) 1px asymmetric dual-light optical bevel.
+	const float  BevelBand = exp(-abs(Sdf + 0.85 * Zoom) / max(0.75 * Zoom, 0.5)) * Mask;
+	const float2 KeyDir    = normalize(float2(-0.55, -0.83)); // top-left cool white key
+	const float  KeyLight  = saturate(dot(Normal, KeyDir));
+	const float  FillLight = saturate(dot(Normal, -KeyDir));  // bottom-right faint blue fill
+
+	float3 BevelCol;
+	if (bFullPath)
+	{
+		BevelCol = float3(1.0, 1.0, 1.0) * (0.12 + 0.88 * pow(KeyLight, 1.6)) * 0.55
+		         + float3(0.72, 0.86, 1.0) * (FillLight * FillLight) * 0.24;
+	}
+	else
+	{
+		BevelCol = float3(1.0, 1.0, 1.0) * (0.12 + 0.88 * KeyLight) * 0.45;
+	}
+	if ((Node.Flags & LG_FLAG_SELECTED) != 0u)
+	{
+		BevelCol += lerp(float3(1.0, 0.68, 0.18), Node.HeaderColor + 0.35, 0.35) * 0.55;
+	}
+	GlassColor += BevelCol * BevelBand * BevelHighlightStrength;
+
+	// 7) Click-point inner glow (uGlow).
+	if (bFullPath && Node.GlowAlpha > 0.001 && GlowStrength > 0.001)
+	{
+		const float2 LocalUV   = (PDef + HalfSize) / RectSize;
+		const float2 Aspect    = float2(RectSize.x / RectSize.y, 1.0);
+		const float  DMouse    = length((LocalUV - Node.MouseLocalUV) * Aspect);
+		const float  GlowT     = DMouse / max(GlowRadiusNorm, 0.05);
+		const float  InnerGlow = exp(-(GlowT * GlowT)) * Node.GlowAlpha * GlowStrength;
+		GlassColor += max(InnerGlowColor.rgb, 0.0) * (InnerGlow * 0.38);
+	}
+
+	// 8) Premultiplied composite: glass body over soft shadow.
+	const float  BodyAlpha   = Mask * Node.GlassOpacity;
+	const float  OutAlpha    = saturate(BodyAlpha + ShadowAlpha * (1.0 - BodyAlpha));
+	const float3 EncodedBody = LG_EncodeGamma(GlassColor, OutputEncodeInvGamma) * BodyAlpha;
+
+	OutColor = float4(EncodedBody, OutAlpha);
+}

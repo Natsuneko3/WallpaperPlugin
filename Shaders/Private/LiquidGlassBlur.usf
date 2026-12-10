@@ -1,0 +1,66 @@
+// Copyright NatsuNeko. All Rights Reserved.
+
+/*=============================================================================
+	LiquidGlassBlur.usf
+	Dual-Kawase blur pyramid for the Liquid Glass panel snapshot.
+
+	Driven by FScreenPassVS (DrawRectangle): UVAndScreenPos.xy spans the input
+	viewport rect, so a sub-rect of the source (e.g. wallpaper fallback) maps
+	to the whole output target without extra math.
+
+	Downsample: 5 taps  (center x4 + 4 diagonals) / 8
+	Upsample  : 8 taps  (4 axial x1 + 4 diagonals x2) / 12
+=============================================================================*/
+
+#include "/Plugin/WallpaperGlass/Private/LiquidGlassCommon.ush"
+
+Texture2D InputTexture;
+SamplerState InputSampler;
+
+/** xy = 1 / input texture extent (UV per input texel), z = Kawase offset multiplier, w = unused. */
+float4 InputTexelSizeAndOffset;
+
+/** Bilinear-safe clamp bounds of the input viewport: (MinU, MinV, MaxU, MaxV). */
+float4 InputUVBounds;
+
+float3 LG_SampleBlurInput(float2 UV)
+{
+	return Texture2DSampleLevel(InputTexture, InputSampler, clamp(UV, InputUVBounds.xy, InputUVBounds.zw), 0).rgb;
+}
+
+void DualKawaseDownsamplePS(
+	in noperspective float4 UVAndScreenPos : TEXCOORD0,
+	out float4 OutColor : SV_Target0)
+{
+	const float2 UV = UVAndScreenPos.xy;
+	// Downsample half-pixel = 0.5 / OutputSize = 1 input texel.
+	const float2 HP = InputTexelSizeAndOffset.xy * InputTexelSizeAndOffset.z;
+
+	float3 Sum = LG_SampleBlurInput(UV) * 4.0;
+	Sum += LG_SampleBlurInput(UV - HP);
+	Sum += LG_SampleBlurInput(UV + HP);
+	Sum += LG_SampleBlurInput(UV + float2(HP.x, -HP.y));
+	Sum += LG_SampleBlurInput(UV - float2(HP.x, -HP.y));
+
+	OutColor = float4(Sum * (1.0 / 8.0), 1.0);
+}
+
+void DualKawaseUpsamplePS(
+	in noperspective float4 UVAndScreenPos : TEXCOORD0,
+	out float4 OutColor : SV_Target0)
+{
+	const float2 UV = UVAndScreenPos.xy;
+	// Upsample half-pixel = 0.5 input texel; axial taps land one full input texel away.
+	const float2 HP = InputTexelSizeAndOffset.xy * (0.5 * InputTexelSizeAndOffset.z);
+
+	float3 Sum = LG_SampleBlurInput(UV + float2(-HP.x * 2.0, 0.0));
+	Sum += LG_SampleBlurInput(UV + float2(-HP.x, HP.y)) * 2.0;
+	Sum += LG_SampleBlurInput(UV + float2(0.0, HP.y * 2.0));
+	Sum += LG_SampleBlurInput(UV + float2(HP.x, HP.y)) * 2.0;
+	Sum += LG_SampleBlurInput(UV + float2(HP.x * 2.0, 0.0));
+	Sum += LG_SampleBlurInput(UV + float2(HP.x, -HP.y)) * 2.0;
+	Sum += LG_SampleBlurInput(UV + float2(0.0, -HP.y * 2.0));
+	Sum += LG_SampleBlurInput(UV + float2(-HP.x, -HP.y)) * 2.0;
+
+	OutColor = float4(Sum * (1.0 / 12.0), 1.0);
+}

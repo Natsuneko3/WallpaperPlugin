@@ -16,6 +16,12 @@
 	"Installed": true,
 	"Modules": [
 		{
+			"Name": "WallpaperGlassShaders",
+			"Type": "Editor",
+			"LoadingPhase": "PostConfigInit",
+			"PlatformAllowList": [ "Win64" ]
+		},
+		{
 			"Name": "WallPaper",
 			"Type": "Editor",
 			"LoadingPhase": "PostEngineInit",
@@ -26,7 +32,7 @@
 		{
 			"Name": "WallpaperGlass",
 			"Type": "Editor",
-			"LoadingPhase": "PostEngineInit",
+			"LoadingPhase": "PreEarlyLoadingScreen",
 			"PlatformAllowList": [ "Win64" ]
 		}
 	]

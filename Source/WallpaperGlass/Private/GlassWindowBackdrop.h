@@ -14,6 +14,7 @@ public:
 	explicit FGlassWindowBackdrop(const TSharedRef<SWindow>& InWindow);
 	~FGlassWindowBackdrop();
 	bool BelongsTo(const TSharedRef<SWindow>& InWindow) const;
+	bool BelongsTo(const SWindow& InWindow) const;
 	bool HasWindow() const;
 
 private:

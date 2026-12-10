@@ -1,0 +1,180 @@
+// Copyright NatsuNeko. All Rights Reserved.
+
+/*=============================================================================
+	LiquidGlassCommon.ush
+	Shared constants, FGlassNodeDrawData (64B POD) unpacking, Squircle SDF (p ~= 4.2)
+	and color helpers for the WallpaperGlass Liquid Glass renderer.
+
+	Must stay byte-compatible with Source/WallpaperGlassShaders/Public/LiquidGlassDrawData.h.
+	HLSL 2021 safe: no vector-condition ternaries, no vector && / ||.
+=============================================================================*/
+
+#pragma once
+
+#include "/Engine/Private/Common.ush"
+
+// ---------------------------------------------------------------------------
+// Constants (mirror LiquidGlassFlags / LiquidGlassLOD in LiquidGlassDrawData.h)
+// ---------------------------------------------------------------------------
+
+#define LG_FLAG_SELECTED            (1u << 0)
+#define LG_FLAG_COMPACT_PILL        (1u << 1)
+#define LG_FLAG_HAS_PREVIEW         (1u << 2)
+#define LG_FLAG_TINTED_HEADER       (1u << 3)
+#define LG_FLAG_HOVER_ACTIVE        (1u << 4)
+
+#define LG_LOD_LOWEST               0u
+#define LG_LOD_LOW                  1u
+#define LG_LOD_MEDIUM               2u
+#define LG_LOD_DEFAULT              3u
+#define LG_LOD_FULLY_ZOOMED_IN      4u
+
+#define LG_FLOAT4_PER_NODE          4u
+#define LG_HALF_PI                  1.5707963
+
+/** Conservative extra VS quad padding covering 12% pull stretch + shell displacement (px). */
+#define LG_STRETCH_PAD_PX           14.0
+
+// ---------------------------------------------------------------------------
+// FGlassNodeDrawData unpacking
+// ---------------------------------------------------------------------------
+
+struct FLiquidGlassNode
+{
+	float4 RectMinSize;        // (MinX, MinY, Width, Height) window px
+	float4 DeformInvMat;       // (M00, M01, M10, M11)
+	float2 PullShiftPx;        // visual shell displacement (window px)
+	float2 MouseLocalUV;       // click-point local UV inside node rect (for uGlow)
+
+	float3 HeaderColor;        // linear (packed as linear unorm8)
+	float  HeaderRatio;        // 0..1 of node height
+
+	float  HoverAlpha;
+	float  GlowAlpha;
+	float  PressAlpha;
+
+	float  CornerRadiusPx;
+	float  ZoomFactor;
+
+	float  TintVeil;
+	float  GlassOpacity;
+	uint   LOD;
+	uint   Flags;
+};
+
+float4 LG_UnpackUnorm4(uint Packed)
+{
+	return float4(
+		float((Packed      ) & 0xFFu),
+		float((Packed >>  8) & 0xFFu),
+		float((Packed >> 16) & 0xFFu),
+		float((Packed >> 24) & 0xFFu)) * (1.0 / 255.0);
+}
+
+uint LG_UnpackByte(uint Packed, uint ByteIndex)
+{
+	return (Packed >> (ByteIndex * 8u)) & 0xFFu;
+}
+
+float2 LG_UnpackHalf2(uint Packed)
+{
+	return float2(f16tof32(Packed & 0xFFFFu), f16tof32(Packed >> 16));
+}
+
+/** Approximate sRGB -> linear (matches Slate's 2.2 display gamma convention). */
+float3 LG_DecodeGamma(float3 Color, float Gamma)
+{
+	return pow(max(Color, 0.0), Gamma);
+}
+
+float3 LG_EncodeGamma(float3 Color, float InvGamma)
+{
+	return pow(max(Color, 0.0), InvGamma);
+}
+
+/**
+ * Decode one node from its 4 raw uint4 rows (StructuredBuffer<uint4>, 4 uint4 per node).
+ * Integer typed loads keep PackedMeta bit-exact (no sNaN quietening or denormal flushing).
+ */
+FLiquidGlassNode LG_DecodeNode(uint4 Raw0, uint4 Raw1, uint4 Raw2, uint4 Meta)
+{
+	const float4 Inter = asfloat(Raw2);
+
+	FLiquidGlassNode Node;
+	Node.RectMinSize  = asfloat(Raw0);
+	Node.DeformInvMat = asfloat(Raw1);
+	Node.PullShiftPx  = Inter.xy;
+	Node.MouseLocalUV = Inter.zw;
+
+	const float4 Header = LG_UnpackUnorm4(Meta.x);
+	Node.HeaderColor = Header.rgb; // packed as linear unorm8 (FLinearColor channels)
+	Node.HeaderRatio = Header.a;
+
+	const float4 Anim = LG_UnpackUnorm4(Meta.y);
+	Node.HoverAlpha = Anim.x;
+	Node.GlowAlpha  = Anim.y;
+	Node.PressAlpha = Anim.z;
+
+	const float2 Shape = LG_UnpackHalf2(Meta.z);
+	Node.CornerRadiusPx = max(Shape.x, 0.0);
+	Node.ZoomFactor     = max(Shape.y, 0.05);
+
+	Node.TintVeil     = float(LG_UnpackByte(Meta.w, 0u)) * (1.0 / 255.0);
+	Node.GlassOpacity = float(LG_UnpackByte(Meta.w, 1u)) * (1.0 / 255.0);
+	Node.LOD          = min(LG_UnpackByte(Meta.w, 2u), LG_LOD_FULLY_ZOOMED_IN);
+	Node.Flags        = LG_UnpackByte(Meta.w, 3u);
+	return Node;
+}
+
+// ---------------------------------------------------------------------------
+// Squircle SDF (Lp corner, p ~= 4.2) with analytic normal
+// ---------------------------------------------------------------------------
+
+struct FLiquidGlassSDF
+{
+	float  Distance;   // < 0 inside, px
+	float2 Normal;     // outward unit normal (stable inside near edges)
+};
+
+FLiquidGlassSDF LG_SquircleSDF(float2 P, float2 HalfSize, float CornerRadius, float Exponent)
+{
+	const float PExp = max(Exponent, 2.0);
+	const float R = min(CornerRadius, min(HalfSize.x, HalfSize.y));
+	const float2 Inner = max(HalfSize - R, 0.0);
+	const float2 Q = abs(P) - Inner;
+	const float2 QPos = max(Q, 0.0);
+	const float MaxQPos = max(QPos.x, QPos.y);
+
+	const float2 SignP = float2(P.x >= 0.0 ? 1.0 : -1.0, P.y >= 0.0 ? 1.0 : -1.0);
+
+	FLiquidGlassSDF Result;
+	if (MaxQPos > 0.0)
+	{
+		// Scale-normalized Lp norm: avoids fp32 overflow/underflow, zero epsilon bias, and C1-smooth corner-to-edge normal.
+		const float2 U = QPos / MaxQPos;
+		const float Lp = MaxQPos * pow(pow(U.x, PExp) + pow(U.y, PExp), 1.0 / PExp);
+		const float2 CornerGrad = pow(U, PExp - 1.0);
+		Result.Distance = Lp - R;
+		Result.Normal = normalize(CornerGrad) * SignP;
+	}
+	else
+	{
+		Result.Distance = max(Q.x, Q.y) - R;
+		Result.Normal = (Q.x > Q.y) ? float2(SignP.x, 0.0) : float2(0.0, SignP.y);
+	}
+	return Result;
+}
+
+/** Applies the node's visual pull shift + inverse local deformation (row-major 2x2). */
+float2 LG_DeformLocal(float2 LocalPosPx, FLiquidGlassNode Node)
+{
+	const float2 P = LocalPosPx - Node.PullShiftPx;
+	const float2x2 InvM = float2x2(Node.DeformInvMat.x, Node.DeformInvMat.y,
+	                               Node.DeformInvMat.z, Node.DeformInvMat.w);
+	return mul(InvM, P);
+}
+
+float LG_Luminance(float3 Color)
+{
+	return dot(Color, float3(0.2126, 0.7152, 0.0722));
+}

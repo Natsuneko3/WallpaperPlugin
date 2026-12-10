@@ -2,13 +2,27 @@
 
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
+#include "LiquidGlassSpring.h"
 #include "WallpaperGlassSettings.generated.h"
+
+/** Broadcast after any Wallpaper Glass setting changed in the editor (settings panel, details, undo). */
+DECLARE_MULTICAST_DELEGATE(FOnWallpaperGlassSettingsChanged);
 
 UCLASS(Config=EditorPerProjectUserSettings)
 class UWallpaperGlassSettings : public UObject
 {
 	GENERATED_BODY()
 public:
+	/** Static multicast raised from PostEditChangeProperty / NotifySettingsChanged. */
+	static FOnWallpaperGlassSettingsChanged& OnSettingsChanged();
+
+	/** Broadcasts OnSettingsChanged (also used by tests and programmatic changes). */
+	static void NotifySettingsChanged();
+
+#if WITH_EDITOR
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
+
 	UPROPERTY(Config, EditAnywhere, Category="Glass")
 	bool bEnabled = true;
 
@@ -52,58 +66,37 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category="Glass", meta=(ClampMin="0", ClampMax="1"))
 	float GlassOpacity = 1.0f;
 
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight")
-	bool bCursorHighlight = true;
-
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight")
-	FLinearColor CursorHighlightColor = FLinearColor(0.005450f, 0.251048f, 1.0f, 1.0f);
-
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="0", ClampMax="4"))
-	float CursorHighlightStrength = 1.0f;
-
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="0.5", ClampMax="6"))
-	float CursorHighlightWidth = 1.4f;
-
-	// Mouse influence radius in node-local Slate units, including outside the node.
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="16", ClampMax="600"))
-	float CursorHighlightRadius = 180.0f;
-
-	// Faint outline that remains when the mouse is far away; zero gives proximity-only light.
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="0", ClampMax="1"))
-	float CursorHighlightAmbient = 0.12f;
-
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="0", ClampMax="32"))
-	float CursorGlowRadius = 10.0f;
-
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="0", ClampMax="2"))
-	float CursorGlowStrength = 0.3f;
-
-	UPROPERTY(Config, EditAnywhere, Category="Cursor Highlight", meta=(ClampMin="1", ClampMax="40"))
-	float CursorFollowSpeed = 12.0f;
-
-	// A normalized spatial filter diffuses background light without adding white or changing hue.
-	UPROPERTY(Config, EditAnywhere, Category="Scattering", meta=(ClampMin="0", ClampMax="1"))
-	float ScatteringStrength = 0.0f;
-
-	UPROPERTY(Config, EditAnywhere, Category="Scattering", meta=(ClampMin="0", ClampMax="32"))
-	float ScatteringRadius = 0.0f;
-
-	// Maximum offset on either side of the refracted UV, in node-local Slate units.
-	UPROPERTY(Config, EditAnywhere, Category="Spectral Dispersion", meta=(ClampMin="0", ClampMax="48"))
-	float DispersionRadius = 15.0f;
-
-	// Independent of scattering: strong diffusion does not suppress spectral separation.
-	UPROPERTY(Config, EditAnywhere, Category="Spectral Dispersion", meta=(ClampMin="0", ClampMax="1"))
-	float DispersionStrength = 1.0f;
-
-	UPROPERTY(Config, EditAnywhere, Category="Spectral Dispersion", meta=(ClampMin="1", ClampMax="96"))
-	float DispersionEdgeWidth = 96.0f;
-
-	// Larger values concentrate the spectrum closer to the perimeter.
-	UPROPERTY(Config, EditAnywhere, Category="Spectral Dispersion", meta=(ClampMin="0.25", ClampMax="4"))
-	float DispersionEdgePower = 1.2f;
-
 	// Useful for checking that the video is continuous across the node boundary.
 	UPROPERTY(Config, EditAnywhere, Category="Diagnostics")
 	bool bShowUndistortedVideo = false;
+
+	// === Clear / Tinted semantic glass ===
+	// 0.0 = pure Clear crystal glass; 1.0 = highly frosted milky veil (better text contrast on busy backgrounds).
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Tint Veil (Clear -> Frosted)", ClampMin="0.0", ClampMax="1.0", UIMin="0.0", UIMax="1.0"))
+	float TintVeil = 0.22f;
+
+	// Edge refraction RGB chromatic dispersion intensity along the curved glass bevel; 0.0 disables dispersion (single-tap refraction).
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Chromatic Dispersion", ClampMin="0.0", ClampMax="2.0", UIMin="0.0", UIMax="1.0"))
+	float ChromaticDispersion = 0.45f;
+
+	// Motion tempo: Default (380ms relaxed jelly) / Quick (250ms snappy).
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Glass Tempo"))
+	EGlassTempo GlassTempo = EGlassTempo::Default;
+
+	// Enable the PULL gel drag and the analytic second order spring micro interactions (zero tick at rest).
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Enable Pull Physics"))
+	bool bEnablePullPhysics = true;
+
+	// true: one panel level RDG backbuffer snapshot with true refraction (wallpaper + grid + comments + wires);
+	// false: fall back to the pre-blurred wallpaper texture source.
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Enable Backbuffer Refraction"))
+	bool bEnableBackbufferRefraction = true;
+
+	// Enable the 3 layer optical fiber wires with the flowing selection/hover light pulse.
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Enable Optical Wires"))
+	bool bEnableOpticalWires = true;
+
+	// Enable the glass bead pins and the flash free press feedback.
+	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Enable Glass Pins"))
+	bool bEnableGlassPins = true;
 };

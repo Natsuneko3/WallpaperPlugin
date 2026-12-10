@@ -71,6 +71,11 @@ bool FGlassWindowBackdrop::BelongsTo(const TSharedRef<SWindow>& InWindow) const
 	return Window.Pin() == InWindow;
 }
 
+bool FGlassWindowBackdrop::BelongsTo(const SWindow& InWindow) const
+{
+	return Window.Pin().Get() == &InWindow;
+}
+
 bool FGlassWindowBackdrop::HasWindow() const
 {
 	return Window.IsValid();
