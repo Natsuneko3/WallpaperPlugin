@@ -8,6 +8,17 @@
 /** Broadcast after any Wallpaper Glass setting changed in the editor (settings panel, details, undo). */
 DECLARE_MULTICAST_DELEGATE(FOnWallpaperGlassSettingsChanged);
 
+/** Color palette preset for the Glow Border Beam effect. */
+UENUM()
+enum class EGlassBeamPalette : uint8
+{
+	Colorful UMETA(DisplayName = "Colorful (Iridescent)"),
+	Ocean    UMETA(DisplayName = "Ocean (Cyan / Indigo)"),
+	Sunset   UMETA(DisplayName = "Sunset (Amber / Rose)"),
+	Semantic UMETA(DisplayName = "Semantic (Node Header)"),
+	Custom   UMETA(DisplayName = "Custom (Color A / B)")
+};
+
 UCLASS(Config=EditorPerProjectUserSettings)
 class UWallpaperGlassSettings : public UObject
 {
@@ -99,4 +110,58 @@ public:
 	// Enable the glass bead pins and the flash free press feedback.
 	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Enable Glass Pins"))
 	bool bEnableGlassPins = true;
+
+	// === Border Beam (mouse-following glowing node border pass) ===
+	// Enable the additive mouse-following Glow Border Beam around Liquid Glass nodes.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Enable Border Beam"))
+	bool bEnableBorderBeam = true;
+
+	// Color spectrum preset for the Border Beam.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Beam Palette", EditCondition="bEnableBorderBeam"))
+	EGlassBeamPalette BorderBeamPalette = EGlassBeamPalette::Colorful;
+
+	// Primary custom beam color (used by Custom palette and as fallback for neutral headers in Semantic mode).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Custom Color A", EditCondition="bEnableBorderBeam && BorderBeamPalette == EGlassBeamPalette::Custom"))
+	FLinearColor BorderBeamColorA = FLinearColor(0.08f, 0.78f, 1.0f, 1.0f);
+
+	// Secondary custom beam color (used by Custom palette).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Custom Color B", EditCondition="bEnableBorderBeam && BorderBeamPalette == EGlassBeamPalette::Custom"))
+	FLinearColor BorderBeamColorB = FLinearColor(0.85f, 0.18f, 0.96f, 1.0f);
+
+	// Overall luminous intensity of the Border Beam (0 disables emission).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Beam Strength", ClampMin="0.0", ClampMax="2.5", UIMin="0.0", UIMax="2.0", EditCondition="bEnableBorderBeam"))
+	float BorderBeamStrength = 1.05f;
+
+	// Sharp core rim thickness in Slate units (clamped to >= 1 physical pixel in shader when zoomed out).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Core Line Width", ClampMin="0.5", ClampMax="6.0", UIMin="0.5", UIMax="4.0", EditCondition="bEnableBorderBeam"))
+	float BorderBeamCoreWidth = 1.6f;
+
+	// Inward glow falloff radius in Slate units.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Inner Glow Radius", ClampMin="1.0", ClampMax="40.0", UIMin="2.0", UIMax="24.0", EditCondition="bEnableBorderBeam"))
+	float BorderBeamInnerGlow = 10.0f;
+
+	// Outward atmospheric bloom radius in Slate units (drives VS quad padding to prevent clipping).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Outer Bloom Radius", ClampMin="2.0", ClampMax="64.0", UIMin="4.0", UIMax="48.0", EditCondition="bEnableBorderBeam"))
+	float BorderBeamOuterBloom = 24.0f;
+
+	// Magnetic cursor activation radius in window pixels.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Magnet Radius (px)", ClampMin="40.0", ClampMax="900.0", UIMin="80.0", UIMax="600.0", EditCondition="bEnableBorderBeam"))
+	float BorderBeamMagnetRadius = 320.0f;
+
+	// Exponential cursor follow responsiveness (higher = tighter tracking, lower = smoother trailing lag).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Cursor Follow Speed", ClampMin="2.0", ClampMax="60.0", UIMin="4.0", UIMax="35.0", EditCondition="bEnableBorderBeam"))
+	float BorderBeamFollowSpeed = 16.0f;
+
+	// Flow animation speed (0 = pure static cursor-following; >0 = subtle continuous shimmer).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Flow Speed", ClampMin="0.0", ClampMax="3.0", UIMin="0.0", UIMax="1.5", EditCondition="bEnableBorderBeam"))
+	float BorderBeamFlowSpeed = 0.40f;
+
+	// true: illuminate only nodes near the cursor (enables VS culling & zero idle timer outside panel);
+	// false: add a subtle ambient flowing beam to all visible nodes alongside magnetic cursor boost.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Proximity Only (Near Cursor)", EditCondition="bEnableBorderBeam"))
+	bool bBorderBeamProximityOnly = true;
+
+	// Ambient flowing beam intensity on all visible nodes when Proximity Only is unchecked.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Ambient Flow Strength", ClampMin="0.0", ClampMax="1.0", UIMin="0.0", UIMax="0.8", EditCondition="bEnableBorderBeam && !bBorderBeamProximityOnly"))
+	float BorderBeamAmbientStrength = 0.28f;
 };

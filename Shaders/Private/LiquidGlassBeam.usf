@@ -1,0 +1,352 @@
+// Copyright NatsuNeko. All Rights Reserved.
+
+/*=============================================================================
+	LiquidGlassBeam.usf
+	Instanced mouse-following Glow Border Beam pass (additive over LiquidGlassNode).
+
+	FBorderBeamNodeVS : vertex-buffer-less instanced quad (6 vertices per node),
+	                    distance-culled in proximity-only mode and padded to
+	                    cover OuterBloom * 1.85 + pull stretch + shell shift.
+	FBorderBeamNodePS : shares LG_DeformLocal + LG_SquircleSDF (p ~= 4.2) so
+	                    the beam hugs rounded corners and jelly deformation:
+	                    - Conic iridescent / gradient directional beam aligned to cursor
+	                    - Gaussian near-field magnetic boost + subtle velocity shimmer
+	                    - 3-layer energy structure: Core rim + Inner Glow + Outer Bloom
+	                    - Smooth quad-edge fade (zero rectangular clipping)
+	                    - Linear saturation-preserving soft tone-map + OutputEncodeInvGamma
+
+	HLSL 2021 safe: no vector-condition ternaries, no vector && / ||.
+=============================================================================*/
+
+#include "/Plugin/WallpaperGlass/Private/LiquidGlassCommon.ush"
+
+#define LG_TWO_PI                6.2831853
+#define LG_INV_TWO_PI            0.15915494
+
+#define LG_BEAM_PALETTE_COLORFUL 0
+#define LG_BEAM_PALETTE_OCEAN    1
+#define LG_BEAM_PALETTE_SUNSET   2
+#define LG_BEAM_PALETTE_SEMANTIC 3
+#define LG_BEAM_PALETTE_CUSTOM   4
+
+// ---------------------------------------------------------------------------
+// Parameters (FBorderBeamNodeParameters in LiquidGlassShaders.h)
+// ---------------------------------------------------------------------------
+
+float4x4 ElementsViewProjection;
+StructuredBuffer<uint4> NodeBuffer;
+
+float4 MouseParams;       // (SmoothedMouseX, SmoothedMouseY, RawMouseX, RawMouseY) window px
+float4 MotionParams;      // (MouseVelX_PxPerSec, MouseVelY_PxPerSec, TimeSeconds, PointerPresence_0_1)
+float4 BeamRadii;         // (CoreWidthPx, InnerGlowPx, OuterBloomPx, MagnetRadiusPx)
+float4 BeamStyle;         // (BeamStrength, FlowSpeed, AmbientStrength, Unused0)
+float4 BeamConfig;        // (SquircleExponent, OutputEncodeInvGamma, PaletteIndex, ProximityOnly_0_1)
+float4 BeamColorA;        // Linear RGBA
+float4 BeamColorB;        // Linear RGBA
+
+#define SmoothedMousePx         MouseParams.xy
+#define RawMousePx              MouseParams.zw
+#define MouseVelocityPx         MotionParams.xy
+#define BeamTimeSeconds         MotionParams.z
+#define PointerPresence         MotionParams.w
+#define BeamCoreWidthPx         BeamRadii.x
+#define BeamInnerGlowPx         BeamRadii.y
+#define BeamOuterBloomPx        BeamRadii.z
+#define BeamMagnetRadiusPx      BeamRadii.w
+#define BeamStrength            BeamStyle.x
+#define BeamFlowSpeed           BeamStyle.y
+#define BeamAmbientStrength     BeamStyle.z
+#define SquircleExponent        BeamConfig.x
+#define OutputEncodeInvGamma    BeamConfig.y
+#define BeamPaletteIndex        BeamConfig.z
+#define BeamProximityOnly       BeamConfig.w
+
+FLiquidGlassNode LG_LoadBeamNode(uint InstanceId)
+{
+	const uint Base = InstanceId * LG_FLOAT4_PER_NODE;
+	return LG_DecodeNode(NodeBuffer[Base + 0u], NodeBuffer[Base + 1u], NodeBuffer[Base + 2u], NodeBuffer[Base + 3u]);
+}
+
+/** Quad inflation (px) covering outer bloom tail, core rim, pull shift and stretch. */
+float LG_ComputeBeamQuadPad(FLiquidGlassNode Node)
+{
+	const float ShiftPad = max(abs(Node.PullShiftPx.x), abs(Node.PullShiftPx.y));
+	const float DeformDelta =
+		abs(Node.DeformInvMat.x - 1.0) + abs(Node.DeformInvMat.y) +
+		abs(Node.DeformInvMat.z)       + abs(Node.DeformInvMat.w - 1.0);
+	const float StretchPad = (DeformDelta > 1e-4)
+		? max(LG_STRETCH_PAD_PX, 0.08 * max(Node.RectMinSize.z, Node.RectMinSize.w))
+		: 0.0;
+
+	const float OuterBloomScaled = max(BeamOuterBloomPx * Node.ZoomFactor, 4.0);
+	const float CoreScaled       = max(BeamCoreWidthPx * Node.ZoomFactor, 1.5);
+	const float BloomPad         = OuterBloomScaled * 1.85 + CoreScaled + 4.0;
+	return BloomPad + StretchPad + ShiftPad;
+}
+
+// ---------------------------------------------------------------------------
+// Vertex shader
+// ---------------------------------------------------------------------------
+
+void BorderBeamNodeVS(
+	in uint VertexId : SV_VertexID,
+	in uint InstanceId : SV_InstanceID,
+	out float2 OutLocalPosPx : TEXCOORD0,
+	out nointerpolation uint OutInstanceId : TEXCOORD1,
+	out nointerpolation float OutQuadPad : TEXCOORD2,
+	out float4 OutPosition : SV_POSITION)
+{
+	const FLiquidGlassNode Node = LG_LoadBeamNode(InstanceId);
+
+	// Corner order: (0,0) (1,0) (0,1) | (1,0) (1,1) (0,1)
+	float2 CornerUV;
+	CornerUV.x = (VertexId == 1u || VertexId == 3u || VertexId == 4u) ? 1.0 : 0.0;
+	CornerUV.y = (VertexId == 2u || VertexId == 4u || VertexId == 5u) ? 1.0 : 0.0;
+
+	const float  Pad        = LG_ComputeBeamQuadPad(Node);
+	const float2 HalfSize   = Node.RectMinSize.zw * 0.5;
+	const float2 NodeCenter = Node.RectMinSize.xy + HalfSize;
+	const float2 PosPx      = Node.RectMinSize.xy - Pad + CornerUV * (Node.RectMinSize.zw + 2.0 * Pad);
+
+	OutPosition   = mul(float4(PosPx, 0.0, 1.0), ElementsViewProjection);
+	OutLocalPosPx = PosPx - NodeCenter;
+	OutInstanceId = InstanceId;
+	OutQuadPad    = Pad;
+
+	bool bSkip = (Node.LOD <= LG_LOD_LOW)
+		|| (Node.RectMinSize.z <= 0.0)
+		|| (Node.RectMinSize.w <= 0.0)
+		|| (BeamStrength <= 1e-4);
+
+	// In proximity-only mode (or zero ambient strength), collapse quads outside MagnetRadius + OuterBloom.
+	const bool bProximityCull = (BeamProximityOnly > 0.5) || (BeamAmbientStrength <= 1e-4);
+	if (!bSkip && bProximityCull)
+	{
+		if (PointerPresence <= 1e-4)
+		{
+			bSkip = true;
+		}
+		else
+		{
+			const float2 DiffSmoothed = max(abs(SmoothedMousePx - NodeCenter) - HalfSize, 0.0);
+			const float2 DiffRaw      = max(abs(RawMousePx - NodeCenter) - HalfSize, 0.0);
+			const float  DistToBox    = min(length(DiffSmoothed), length(DiffRaw));
+			const float  ShiftPad     = max(abs(Node.PullShiftPx.x), abs(Node.PullShiftPx.y));
+			const float  CullRadius   = max(BeamMagnetRadiusPx, 16.0) * 1.35 + Pad + ShiftPad;
+			if (DistToBox > CullRadius)
+			{
+				bSkip = true;
+			}
+		}
+	}
+
+	if (bSkip)
+	{
+		OutPosition = float4(0.0, 0.0, 0.0, 1.0);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Palette & tone-mapping helpers
+// ---------------------------------------------------------------------------
+
+float3 LG_SampleCyclic4(float T, float3 C0, float3 C1, float3 C2, float3 C3)
+{
+	const float F = frac(T) * 4.0;
+	const float S = smoothstep(0.0, 1.0, frac(F));
+	if (F < 1.0)
+	{
+		return lerp(C0, C1, S);
+	}
+	if (F < 2.0)
+	{
+		return lerp(C1, C2, S);
+	}
+	if (F < 3.0)
+	{
+		return lerp(C2, C3, S);
+	}
+	return lerp(C3, C0, S);
+}
+
+float3 LG_EvaluateBeamColor(float Phase, FLiquidGlassNode Node)
+{
+	const int Palette = int(BeamPaletteIndex + 0.5);
+
+	if (Palette == LG_BEAM_PALETTE_OCEAN)
+	{
+		return LG_SampleCyclic4(
+			Phase,
+			float3(0.08, 0.90, 1.00), // Ice Cyan
+			float3(0.06, 0.48, 1.00), // Deep Sky
+			float3(0.18, 0.22, 0.96), // Cobalt Indigo
+			float3(0.04, 0.84, 0.72)  // Aqua Mint
+		);
+	}
+
+	if (Palette == LG_BEAM_PALETTE_SUNSET)
+	{
+		return LG_SampleCyclic4(
+			Phase,
+			float3(1.00, 0.64, 0.08), // Golden Amber
+			float3(1.00, 0.22, 0.14), // Coral Flame
+			float3(1.00, 0.14, 0.56), // Neon Rose
+			float3(0.60, 0.18, 1.00)  // Dusk Violet
+		);
+	}
+
+	if (Palette == LG_BEAM_PALETTE_SEMANTIC)
+	{
+		const float3 Header = max(Node.HeaderColor, 0.0);
+		const float  HeaderPeak = max(Header.r, max(Header.g, Header.b));
+		float3 Primary = (HeaderPeak > 0.08)
+			? saturate(Header / max(HeaderPeak, 0.25))
+			: max(BeamColorA.rgb, float3(0.08, 0.78, 1.0));
+		const float3 Secondary = saturate(lerp(Primary.brg, float3(0.28, 0.76, 1.0), 0.42));
+		const float  Wave = 0.5 - 0.5 * cos(LG_TWO_PI * frac(Phase));
+		return lerp(Primary, Secondary, Wave);
+	}
+
+	if (Palette == LG_BEAM_PALETTE_CUSTOM)
+	{
+		const float Wave = 0.5 - 0.5 * cos(LG_TWO_PI * frac(Phase));
+		return lerp(max(BeamColorA.rgb, 0.0), max(BeamColorB.rgb, 0.0), Wave);
+	}
+
+	// Default: LG_BEAM_PALETTE_COLORFUL (iridescent libraries.dev/beam spectrum)
+	return LG_SampleCyclic4(
+		Phase,
+		float3(0.04, 0.82, 1.00), // Electric Cyan
+		float3(0.22, 0.30, 1.00), // Royal Indigo
+		float3(0.62, 0.16, 1.00), // Vivid Violet
+		float3(1.00, 0.18, 0.60)  // Neon Magenta
+	);
+}
+
+/** Saturation-preserving soft tone-map in linear space to prevent additive white blowout. */
+float3 LG_BeamSoftToneMap(float3 LinearLight)
+{
+	const float MaxC = max(LinearLight.r, max(LinearLight.g, LinearLight.b));
+	if (MaxC <= 1e-5)
+	{
+		return float3(0.0, 0.0, 0.0);
+	}
+	const float Compressed = MaxC / (1.0 + MaxC * 0.88);
+	return saturate(LinearLight * (Compressed / MaxC));
+}
+
+float LG_SafeAtan2(float2 V)
+{
+	if (dot(V, V) <= 1e-6)
+	{
+		return 0.0;
+	}
+	return atan2(V.y, V.x);
+}
+
+// ---------------------------------------------------------------------------
+// Pixel shader (Glow mode)
+// ---------------------------------------------------------------------------
+
+void BorderBeamNodePS(
+	in float2 LocalPosPx : TEXCOORD0,
+	in nointerpolation uint InstanceId : TEXCOORD1,
+	in nointerpolation float QuadPad : TEXCOORD2,
+	in float4 SvPosition : SV_POSITION,
+	out float4 OutColor : SV_Target0)
+{
+	const FLiquidGlassNode Node = LG_LoadBeamNode(InstanceId);
+
+	const float2 HalfSize = Node.RectMinSize.zw * 0.5;
+	const float  Zoom     = Node.ZoomFactor;
+
+	// Physical pixel lower bound on core width prevents shimmering / broken lines when zoomed out.
+	const float CoreW  = max(BeamCoreWidthPx * Zoom, 1.0);
+	const float InnerW = max(BeamInnerGlowPx * Zoom, 2.0);
+	const float OuterW = max(BeamOuterBloomPx * Zoom, 3.0);
+
+	// Synchronize deformation and Squircle SDF (p ~= 4.2) with LiquidGlassNodePS.
+	const float2 PDef = LG_DeformLocal(LocalPosPx, Node);
+	const FLiquidGlassSDF Shell = LG_SquircleSDF(PDef, HalfSize, Node.CornerRadiusPx, SquircleExponent);
+	const float  Sdf = Shell.Distance;
+
+	// Quick reject deep interior or far exterior pixels outside the effective halo band.
+	if (Sdf < -(InnerW * 3.2 + CoreW) || Sdf > (OuterW * 2.2 + CoreW))
+	{
+		discard;
+	}
+
+	// Smoothly zero out before reaching the inflated quad boundary (no hard rectangular clipping).
+	const float2 EdgeMarginPx  = (HalfSize + QuadPad) - abs(LocalPosPx);
+	const float  MinEdgeMargin = min(EdgeMarginPx.x, EdgeMarginPx.y);
+	const float  QuadEdgeFade  = smoothstep(0.0, max(QuadPad * 0.35, 6.0), MinEdgeMargin);
+
+	// Mouse coordinate in the exact same deformed node-local pixel space.
+	const float2 NodeCenter    = Node.RectMinSize.xy + HalfSize;
+	const float2 MouseLocalRaw = SmoothedMousePx - NodeCenter;
+	const float2 MouseDef      = LG_DeformLocal(MouseLocalRaw, Node);
+
+	const float MagnetR       = max(BeamMagnetRadiusPx, 16.0);
+	const float AmbientBase   = (BeamProximityOnly > 0.5) ? 0.0 : saturate(BeamAmbientStrength);
+	const float SelectedBoost = ((Node.Flags & LG_FLAG_SELECTED) != 0u) ? 1.15 : 1.0;
+
+	// Gaussian near-field magnetic falloff + subtle responsiveness boost when sweeping the cursor.
+	const float DistToMouse   = length(PDef - MouseDef);
+	const float NormDist      = DistToMouse / MagnetR;
+	const float SpeedBoost    = 1.0 + min(length(MouseVelocityPx) / 2400.0, 0.22);
+	const float Proximity     = exp(-(NormDist * NormDist) * 1.85) * PointerPresence;
+	const float NearSpot      = exp(-(NormDist * NormDist) * 6.50) * PointerPresence * SpeedBoost;
+
+	// Conic directional arc aligned to cursor azimuth around the node.
+	const float PixelAngle    = LG_SafeAtan2(PDef);
+	const float MouseAngle    = LG_SafeAtan2(MouseDef);
+	const float CosAlign      = cos(PixelAngle - MouseAngle);
+	const float CursorArc     = pow(saturate(CosAlign * 0.5 + 0.5), 2.2);
+	const float CursorTight   = pow(saturate(CosAlign * 0.5 + 0.5), 6.5);
+
+	// Slow rotating flow wave around the border (ambient + subtle living shimmer).
+	const float FlowPhase     = PixelAngle - BeamTimeSeconds * BeamFlowSpeed * LG_TWO_PI;
+	const float FlowWave      = 0.34 + 0.66 * pow(saturate(cos(FlowPhase) * 0.5 + 0.5), 2.0);
+	const float SecondaryWave = 0.22 * pow(saturate(cos(FlowPhase * 2.0 + 1.5707963) * 0.5 + 0.5), 3.0);
+
+	const float CursorEnergy  = Proximity * (0.40 + 0.80 * CursorArc) + NearSpot * (0.55 + 0.45 * CursorTight);
+	const float AmbientEnergy = AmbientBase * (FlowWave + SecondaryWave);
+	const float Energy        = (max(CursorEnergy, AmbientEnergy) + min(CursorEnergy, AmbientEnergy) * 0.35) * SelectedBoost;
+
+	if (Energy <= 1e-4)
+	{
+		discard;
+	}
+
+	// 1) Crisp core bright rim right along the squircle border.
+	const float CoreSdf    = abs(Sdf + 0.30 * min(Zoom, 1.5));
+	const float CoreLine   = exp(-(CoreSdf * CoreSdf) / (CoreW * CoreW * 0.85));
+
+	// 2) Soft inner glow hugging the interior bevel.
+	const float InsideMask = 1.0 - smoothstep(-0.75, 0.75, Sdf);
+	const float InnerDist  = max(-Sdf, 0.0);
+	const float InnerGlow  = InsideMask * exp(-InnerDist / (InnerW * 0.46));
+
+	// 3) Atmospheric outer bloom fading gracefully before quad boundary.
+	const float OuterDist  = max(Sdf, 0.0);
+	const float OuterBloom = exp(-OuterDist / (OuterW * 0.44)) * QuadEdgeFade;
+
+	const float  ColorPhase = PixelAngle * LG_INV_TWO_PI + BeamTimeSeconds * BeamFlowSpeed * 0.35;
+	const float3 BeamRGB    = LG_EvaluateBeamColor(ColorPhase, Node);
+	const float3 HotCoreRGB = lerp(BeamRGB, float3(1.0, 1.0, 1.0), 0.46);
+
+	const float3 LinearLight = (
+		  HotCoreRGB * (CoreLine * 1.18)
+		+ BeamRGB    * (InnerGlow * 0.34)
+		+ BeamRGB    * (OuterBloom * 0.50)
+	) * (Energy * BeamStrength);
+
+	if (max(LinearLight.r, max(LinearLight.g, LinearLight.b)) <= 1e-4)
+	{
+		discard;
+	}
+
+	const float3 ToneMapped = LG_BeamSoftToneMap(LinearLight);
+	const float3 Encoded    = LG_EncodeGamma(ToneMapped, OutputEncodeInvGamma);
+	OutColor = float4(Encoded, 0.0);
+}

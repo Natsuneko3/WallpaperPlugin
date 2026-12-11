@@ -111,3 +111,48 @@ public:
 		return LiquidGlassShaders::ShouldCompileForPlatform(Parameters);
 	}
 };
+
+// ---------------------------------------------------------------------------
+// Instanced Border Beam (LiquidGlassBeam.usf) - VS and PS share one parameter struct.
+// ---------------------------------------------------------------------------
+
+BEGIN_SHADER_PARAMETER_STRUCT(FBorderBeamNodeParameters, )
+	SHADER_PARAMETER(FMatrix44f, ElementsViewProjection)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, NodeBuffer)
+	SHADER_PARAMETER(FVector4f, MouseParams)     // (SmoothedMouseX, SmoothedMouseY, RawMouseX, RawMouseY) window px
+	SHADER_PARAMETER(FVector4f, MotionParams)    // (MouseVelX_PxPerSec, MouseVelY_PxPerSec, TimeSeconds, PointerPresence_0_1)
+	SHADER_PARAMETER(FVector4f, BeamRadii)       // (CoreWidthPx, InnerGlowPx, OuterBloomPx, MagnetRadiusPx)
+	SHADER_PARAMETER(FVector4f, BeamStyle)       // (BeamStrength, FlowSpeed, AmbientStrength, Unused0)
+	SHADER_PARAMETER(FVector4f, BeamConfig)      // (SquircleExponent, OutputEncodeInvGamma, PaletteIndex, ProximityOnly_0_1)
+	SHADER_PARAMETER(FVector4f, BeamColorA)      // Linear RGBA
+	SHADER_PARAMETER(FVector4f, BeamColorB)      // Linear RGBA
+	RENDER_TARGET_BINDING_SLOTS()
+END_SHADER_PARAMETER_STRUCT()
+
+/** Vertex-buffer-less instanced quad for Border Beam (distance-culled and bloom-padded in VS). */
+class FBorderBeamNodeVS : public FGlobalShader
+{
+public:
+	DECLARE_GLOBAL_SHADER(FBorderBeamNodeVS);
+	using FParameters = FBorderBeamNodeParameters;
+	SHADER_USE_PARAMETER_STRUCT(FBorderBeamNodeVS, FGlobalShader);
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return LiquidGlassShaders::ShouldCompileForPlatform(Parameters);
+	}
+};
+
+/** Glow Border Beam pixel shader (conic iridescent/gradient halo + magnetic cursor boost). */
+class FBorderBeamNodePS : public FGlobalShader
+{
+public:
+	DECLARE_GLOBAL_SHADER(FBorderBeamNodePS);
+	using FParameters = FBorderBeamNodeParameters;
+	SHADER_USE_PARAMETER_STRUCT(FBorderBeamNodePS, FGlobalShader);
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return LiquidGlassShaders::ShouldCompileForPlatform(Parameters);
+	}
+};

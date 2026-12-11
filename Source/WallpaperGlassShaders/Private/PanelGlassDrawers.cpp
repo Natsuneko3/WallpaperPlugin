@@ -414,12 +414,14 @@ void FPanelGlassBatchDrawer::Draw_RenderThread(FRDGBuilder& GraphBuilder, const 
 		NodesRT.GetData(),
 		static_cast<uint64>(NumNodes) * sizeof(FGlassNodeDrawData),
 		ERDGInitialDataFlags::None);
+	FRDGBufferSRVRef NodeBufferSRV = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(NodeBuffer));
 
 	const FIntRect& Captured = State.CapturedRectPx;
+	const float OutputEncodeInvGamma = bOutputEncoded ? 1.0f / SlateDisplayGamma : 1.0f;
 
 	FLiquidGlassNodeParameters* PassParameters = GraphBuilder.AllocParameters<FLiquidGlassNodeParameters>();
 	PassParameters->ElementsViewProjection = Inputs.ElementsMatrix;
-	PassParameters->NodeBuffer = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(NodeBuffer));
+	PassParameters->NodeBuffer = NodeBufferSRV;
 	PassParameters->CapturedRect = FVector4f(
 		static_cast<float>(Captured.Min.X),
 		static_cast<float>(Captured.Min.Y),
@@ -435,7 +437,7 @@ void FPanelGlassBatchDrawer::Draw_RenderThread(FRDGBuilder& GraphBuilder, const 
 	PassParameters->OpticsParams2 = FVector4f(FMath::Max(ParamsRT.SquircleExponent, 2.0f), ParamsRT.GlowRadiusNorm, ParamsRT.GlowStrength, ParamsRT.bDiagnosticUndistorted ? 1.0f : 0.0f);
 	PassParameters->ColorParams = FVector4f(
 		State.bSourceIsSRGBEncoded ? SlateDisplayGamma : 1.0f,
-		bOutputEncoded ? 1.0f / SlateDisplayGamma : 1.0f,
+		OutputEncodeInvGamma,
 		static_cast<float>(EffectiveLOD),
 		0.0f);
 	PassParameters->SnapshotTexture = State.SnapshotFullTex;
@@ -479,6 +481,83 @@ void FPanelGlassBatchDrawer::Draw_RenderThread(FRDGBuilder& GraphBuilder, const 
 			RHICmdList.DrawPrimitive(0, 2, static_cast<uint32>(NumNodes));
 			RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
 		});
+
+	// Optional additive Border Beam pass reusing the exact same NodeBuffer SRV (0 GPU cost when disabled/inactive).
+	const bool bBeamHasVisibleEnergy = ParamsRT.bBeamProximityOnly
+		? (ParamsRT.BeamPointerPresence > UE_KINDA_SMALL_NUMBER)
+		: (ParamsRT.BeamAmbientStrength > UE_KINDA_SMALL_NUMBER || ParamsRT.BeamPointerPresence > UE_KINDA_SMALL_NUMBER);
+	const bool bShouldDrawBeam = ParamsRT.bEnableBorderBeam
+		&& !ParamsRT.bDiagnosticUndistorted
+		&& ParamsRT.BeamStrength > UE_KINDA_SMALL_NUMBER
+		&& bBeamHasVisibleEnergy;
+
+	if (bShouldDrawBeam)
+	{
+		FBorderBeamNodeParameters* BeamPassParameters = GraphBuilder.AllocParameters<FBorderBeamNodeParameters>();
+		BeamPassParameters->ElementsViewProjection = Inputs.ElementsMatrix;
+		BeamPassParameters->NodeBuffer = NodeBufferSRV;
+		BeamPassParameters->MouseParams = FVector4f(
+			ParamsRT.SmoothedMouseWindowPx.X,
+			ParamsRT.SmoothedMouseWindowPx.Y,
+			ParamsRT.MouseWindowPx.X,
+			ParamsRT.MouseWindowPx.Y);
+		BeamPassParameters->MotionParams = FVector4f(
+			ParamsRT.MouseVelocityPx.X,
+			ParamsRT.MouseVelocityPx.Y,
+			ParamsRT.BeamTimeSeconds,
+			FMath::Clamp(ParamsRT.BeamPointerPresence, 0.0f, 1.0f));
+		BeamPassParameters->BeamRadii = FVector4f(
+			FMath::Max(ParamsRT.BeamCoreWidthPx, 0.25f),
+			FMath::Max(ParamsRT.BeamInnerGlowPx, 1.0f),
+			FMath::Max(ParamsRT.BeamOuterBloomPx, 1.0f),
+			FMath::Max(ParamsRT.BeamMagnetRadiusPx, 16.0f));
+		BeamPassParameters->BeamStyle = FVector4f(
+			FMath::Clamp(ParamsRT.BeamStrength, 0.0f, 2.5f),
+			FMath::Clamp(ParamsRT.BeamFlowSpeed, 0.0f, 3.0f),
+			FMath::Clamp(ParamsRT.BeamAmbientStrength, 0.0f, 1.0f),
+			0.0f);
+		BeamPassParameters->BeamConfig = FVector4f(
+			FMath::Max(ParamsRT.SquircleExponent, 2.0f),
+			OutputEncodeInvGamma,
+			static_cast<float>(FMath::Min<uint8>(ParamsRT.BeamPalette, LiquidGlassBeamPalette::Custom)),
+			ParamsRT.bBeamProximityOnly ? 1.0f : 0.0f);
+		BeamPassParameters->BeamColorA = FVector4f(ParamsRT.BeamColorA);
+		BeamPassParameters->BeamColorB = FVector4f(ParamsRT.BeamColorB);
+		BeamPassParameters->RenderTargets[0] = FRenderTargetBinding(Inputs.OutputTexture, ERenderTargetLoadAction::ELoad);
+
+		TShaderMapRef<FBorderBeamNodeVS> BeamVS(ShaderMap);
+		TShaderMapRef<FBorderBeamNodePS> BeamPS(ShaderMap);
+
+		ClearUnusedGraphResources(BeamVS, BeamPS, BeamPassParameters);
+
+		GraphBuilder.AddPass(
+			RDG_EVENT_NAME("WallpaperGlass.BorderBeam"),
+			BeamPassParameters,
+			ERDGPassFlags::Raster,
+			[BeamPassParameters, BeamVS, BeamPS, OutputExtent, ScissorRect, NumNodes](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			{
+				RHICmdList.SetViewport(0.0f, 0.0f, 0.0f, static_cast<float>(OutputExtent.X), static_cast<float>(OutputExtent.Y), 1.0f);
+
+				FGraphicsPipelineStateInitializer GraphicsPSOInit;
+				RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
+				// Pure additive RGB glow; destination alpha stays untouched.
+				GraphicsPSOInit.BlendState = TStaticBlendState<CW_RGBA, BO_Add, BF_One, BF_One, BO_Add, BF_Zero, BF_One>::GetRHI();
+				GraphicsPSOInit.RasterizerState = TStaticRasterizerState<FM_Solid, CM_None>::GetRHI();
+				GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
+				GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GEmptyVertexDeclaration.VertexDeclarationRHI;
+				GraphicsPSOInit.BoundShaderState.VertexShaderRHI = BeamVS.GetVertexShader();
+				GraphicsPSOInit.BoundShaderState.PixelShaderRHI = BeamPS.GetPixelShader();
+				GraphicsPSOInit.PrimitiveType = PT_TriangleList;
+				SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
+
+				SetShaderParameters(RHICmdList, BeamVS, BeamVS.GetVertexShader(), *BeamPassParameters);
+				SetShaderParameters(RHICmdList, BeamPS, BeamPS.GetPixelShader(), *BeamPassParameters);
+
+				RHICmdList.SetScissorRect(true, ScissorRect.Min.X, ScissorRect.Min.Y, ScissorRect.Max.X, ScissorRect.Max.Y);
+				RHICmdList.DrawPrimitive(0, 2, static_cast<uint32>(NumNodes));
+				RHICmdList.SetScissorRect(false, 0, 0, 0, 0);
+			});
+	}
 }
 
 // ---------------------------------------------------------------------------
