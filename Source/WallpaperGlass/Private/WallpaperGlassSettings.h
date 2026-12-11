@@ -8,6 +8,17 @@
 /** Broadcast after any Wallpaper Glass setting changed in the editor (settings panel, details, undo). */
 DECLARE_MULTICAST_DELEGATE(FOnWallpaperGlassSettingsChanged);
 
+/** Built-in Border Beam color palette presets (must stay numerically identical to LiquidGlassBeamPalette). */
+UENUM()
+enum class EBorderBeamPalette : uint8
+{
+	Colorful   UMETA(DisplayName = "Colorful (Rainbow)"),
+	Ocean      UMETA(DisplayName = "Ocean (Cyan-Violet)"),
+	Sunset     UMETA(DisplayName = "Sunset (Coral-Rose)"),
+	Aurora     UMETA(DisplayName = "Aurora (Emerald-Violet)"),
+	Monochrome UMETA(DisplayName = "Monochrome (Crystal)")
+};
+
 UCLASS(Config=EditorPerProjectUserSettings)
 class UWallpaperGlassSettings : public UObject
 {
@@ -99,4 +110,25 @@ public:
 	// Enable the glass bead pins and the flash free press feedback.
 	UPROPERTY(Config, EditAnywhere, Category="Liquid Glass", meta=(DisplayName="Enable Glass Pins"))
 	bool bEnableGlassPins = true;
+
+	// === Built-in Border Beam (libraries.dev/beam 3-layer edge glow; always enabled on Liquid Glass nodes) ===
+	// Magnetic proximity brightening radius around each node's outer border in pixels (48-80px recommended).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Proximity Radius (px)", ClampMin="0.0", ClampMax="160.0", UIMin="48.0", UIMax="80.0"))
+	float BorderBeamProximityRadiusPx = 64.0f;
+
+	// Overall intensity multiplier for the 3-layer Border Beam (sharp 1px edge arc, inward wash, outer bloom).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Beam Intensity", ClampMin="0.0", ClampMax="2.0", UIMin="0.0", UIMax="1.5"))
+	float BorderBeamIntensity = 1.0f;
+
+	// Seconds per full 360-degree rainbow orbit while a node is hovered or selected.
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Orbit Period (s)", ClampMin="0.6", ClampMax="12.0", UIMin="1.5", UIMax="6.0"))
+	float BorderBeamRotationPeriod = 3.2f;
+
+	// Outer bloom spread radius outside the node border (scaled with zoom; skipped at MediumDetail and below).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Outer Bloom Spread (px)", ClampMin="0.0", ClampMax="28.0", UIMin="4.0", UIMax="20.0"))
+	float BorderBeamBloomSpreadPx = 14.0f;
+
+	// Spectral color palette for the built-in Border Beam (defaults to full-spectrum Colorful rainbow).
+	UPROPERTY(Config, EditAnywhere, Category="Border Beam", meta=(DisplayName="Color Palette"))
+	EBorderBeamPalette BorderBeamPalette = EBorderBeamPalette::Colorful;
 };

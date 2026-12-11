@@ -438,6 +438,16 @@ void FPanelGlassBatchDrawer::Draw_RenderThread(FRDGBuilder& GraphBuilder, const 
 		bOutputEncoded ? 1.0f / SlateDisplayGamma : 1.0f,
 		static_cast<float>(EffectiveLOD),
 		0.0f);
+	PassParameters->BeamMouseParams = FVector4f(
+		ParamsRT.BorderBeamMouseWindowPx.X,
+		ParamsRT.BorderBeamMouseWindowPx.Y,
+		ParamsRT.BorderBeamOrbitPhaseRad,
+		ParamsRT.BorderBeamHuePhase);
+	PassParameters->BeamStyleParams = FVector4f(
+		ParamsRT.bDiagnosticUndistorted ? 0.0f : FMath::Clamp(ParamsRT.BorderBeamIntensity, 0.0f, 2.0f),
+		FMath::Clamp(ParamsRT.BorderBeamBloomSpreadPx, 0.0f, 28.0f),
+		static_cast<float>(FMath::Min<uint8>(ParamsRT.BorderBeamPalette, LiquidGlassBeamPalette::Monochrome)),
+		ParamsRT.bBorderBeamMouseValid ? 1.0f : 0.0f);
 	PassParameters->SnapshotTexture = State.SnapshotFullTex;
 	PassParameters->BlurredTexture = State.BlurredHalfTex;
 	PassParameters->BilinearClampSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();

@@ -68,4 +68,10 @@ namespace LiquidGlassLOD
 
 	/** Flowing light pulse on active wires. */
 	inline bool AllowsWirePulse(int32 LOD) { return LOD >= static_cast<int32>(EGraphRenderingLOD::DefaultDetail); }
+
+	/** Built-in Border Beam edge highlight (Layer 1 + Layer 2): Medium and above; skipped at LowDetail/LowestDetail. */
+	inline bool AllowsBorderBeam(int32 LOD) { return LOD >= static_cast<int32>(EGraphRenderingLOD::MediumDetail); }
+
+	/** Built-in Border Beam exterior outer bloom (Layer 3 + quad pad expansion): Default and above. */
+	inline bool AllowsBorderBeamOuterBloom(int32 LOD) { return LOD >= static_cast<int32>(EGraphRenderingLOD::DefaultDetail); }
 }

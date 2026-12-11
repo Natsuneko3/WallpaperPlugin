@@ -293,6 +293,9 @@ int32 SLiquidGlassNodeSurface::OnPaint(const FPaintArgs& Args, const FGeometry& 
 	{
 		Evaluated.PressValue = 0.0f;
 	}
+	const bool bIsSelected = Panel->SelectionManager.IsNodeSelected(NodeObj);
+	const bool bIsHovered = Spring.bIsHovered;
+
 	LiquidGlassPacking::FNodePackInput Input;
 	Evaluated.ComputeShaderDeform(Input.DeformInvMat, Input.PullShiftPx, DiagonalPx);
 	Input.RectMinPx = RectMin;
@@ -301,6 +304,8 @@ int32 SLiquidGlassNodeSurface::OnPaint(const FPaintArgs& Args, const FGeometry& 
 	Input.HoverAlpha = Spring.HoverAlpha;
 	Input.GlowAlpha = Spring.GlowAlpha;
 	Input.PressAlpha = FMath::Clamp(Evaluated.PressValue, 0.0f, 1.0f);
+	Input.BeamAlpha = Coordinator.EvaluateNodeBeamAlpha(
+		*Record, this, RectMin, RectSize, Scale, static_cast<uint8>(NodeLOD), bIsHovered, bIsSelected);
 	Input.CornerRadiusPx = Settings->CornerRadius * Scale;
 	Input.ZoomFactor = Scale;
 	Input.TintVeil = Settings->TintVeil;
@@ -308,11 +313,11 @@ int32 SLiquidGlassNodeSurface::OnPaint(const FPaintArgs& Args, const FGeometry& 
 	Input.LOD = static_cast<uint8>(NodeLOD);
 
 	uint32 Flags = LiquidGlassFlags::None;
-	if (Panel->SelectionManager.IsNodeSelected(NodeObj))
+	if (bIsSelected)
 	{
 		Flags |= LiquidGlassFlags::Selected;
 	}
-	if (Spring.bIsHovered)
+	if (bIsHovered)
 	{
 		Flags |= LiquidGlassFlags::HoverActive;
 	}

@@ -52,6 +52,7 @@ struct FLiquidGlassNode
 	float  HoverAlpha;
 	float  GlowAlpha;
 	float  PressAlpha;
+	float  BeamAlpha;
 
 	float  CornerRadiusPx;
 	float  ZoomFactor;
@@ -114,6 +115,7 @@ FLiquidGlassNode LG_DecodeNode(uint4 Raw0, uint4 Raw1, uint4 Raw2, uint4 Meta)
 	Node.HoverAlpha = Anim.x;
 	Node.GlowAlpha  = Anim.y;
 	Node.PressAlpha = Anim.z;
+	Node.BeamAlpha  = Anim.w;
 
 	const float2 Shape = LG_UnpackHalf2(Meta.z);
 	Node.CornerRadiusPx = max(Shape.x, 0.0);

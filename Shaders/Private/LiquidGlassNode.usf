@@ -43,6 +43,8 @@ float4 OpticsParams0;                  // RefractionPx, EdgeWidthPx, ChromaticDi
 float4 OpticsParams1;                  // BlurStrength, BevelHighlightStrength, ShadowSpreadPx, ShadowOpacity
 float4 OpticsParams2;                  // SquircleExponent, GlowRadiusNorm, GlowStrength, DiagnosticUndistorted (0/1)
 float4 ColorParams;                    // SourceDecodeGamma, OutputEncodeInvGamma, PanelLOD, Unused0
+float4 BeamMouseParams;                // MouseWindowPx.x, MouseWindowPx.y, OrbitPhaseRad, HuePhase
+float4 BeamStyleParams;                // Intensity, BloomSpreadPx, PaletteIndex, MouseValid (0/1)
 
 Texture2D SnapshotTexture;
 Texture2D BlurredTexture;
@@ -62,6 +64,14 @@ SamplerState BilinearClampSampler;
 #define DiagnosticUndistorted   OpticsParams2.w
 #define SourceDecodeGamma       ColorParams.x
 #define OutputEncodeInvGamma    ColorParams.y
+#define PanelEffectiveLOD       ColorParams.z
+#define BeamMouseWindowPx       BeamMouseParams.xy
+#define BeamOrbitPhaseRad       BeamMouseParams.z
+#define BeamHuePhase            BeamMouseParams.w
+#define BorderBeamIntensity     BeamStyleParams.x
+#define BorderBeamBloomSpreadPx BeamStyleParams.y
+#define BorderBeamPalette       BeamStyleParams.z
+#define BorderBeamMouseValid    BeamStyleParams.w
 
 FLiquidGlassNode LG_LoadNodeFromBuffer(uint InstanceId)
 {
@@ -69,7 +79,7 @@ FLiquidGlassNode LG_LoadNodeFromBuffer(uint InstanceId)
 	return LG_DecodeNode(NodeBuffer[Base + 0u], NodeBuffer[Base + 1u], NodeBuffer[Base + 2u], NodeBuffer[Base + 3u]);
 }
 
-/** Quad inflation (px) covering the soft shadow tail, press offset, pull shift and 12% stretch. */
+/** Quad inflation (px) covering the soft shadow tail, Border Beam outer bloom, press offset, pull shift and stretch. */
 float LG_ComputeQuadPad(FLiquidGlassNode Node)
 {
 	const float ShiftPad = max(abs(Node.PullShiftPx.x), abs(Node.PullShiftPx.y));
@@ -81,7 +91,17 @@ float LG_ComputeQuadPad(FLiquidGlassNode Node)
 		? max(LG_STRETCH_PAD_PX, 0.08 * max(Node.RectMinSize.z, Node.RectMinSize.w))
 		: 0.0;
 	const float ShadowPad = ShadowSpreadPx * 1.6 + 6.0 * Node.ZoomFactor;
-	return ShadowPad + StretchPad + ShiftPad;
+	const float BloomSpreadPx = BorderBeamBloomSpreadPx * Node.ZoomFactor;
+	const bool  bHasOuterBloom = (DiagnosticUndistorted <= 0.5)
+		&& (Node.LOD >= LG_LOD_DEFAULT)
+		&& (PanelEffectiveLOD >= float(LG_LOD_DEFAULT) - 0.5)
+		&& (Node.BeamAlpha > 0.001)
+		&& (BorderBeamIntensity > 0.001)
+		&& (BloomSpreadPx > 0.5);
+	const float BeamPad = bHasOuterBloom
+		? (BloomSpreadPx * 2.2 + 4.0 * Node.ZoomFactor)
+		: 0.0;
+	return max(ShadowPad, BeamPad) + StretchPad + ShiftPad;
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +182,155 @@ float3 LG_SampleBlurDispersed(float2 CenterCaptureUV, float2 DispCaptureUV)
 }
 
 // ---------------------------------------------------------------------------
+// Built-in Border Beam (libraries.dev/beam 3-layer glow, zero dither)
+// ---------------------------------------------------------------------------
+
+struct FBorderBeamResult
+{
+	float3 Layer1Encoded;   // Layer 1: crisp 1px edge highlight arc (additive premult RGB)
+	float3 Layer2Linear;    // Layer 2: inward soft wash gradient (linear RGB added to GlassColor)
+	float3 Layer3Encoded;   // Layer 3: exterior soft outer bloom (additive premult RGB)
+};
+
+float LG_AngleDelta(float A, float B)
+{
+	const float D = A - B;
+	return atan2(sin(D), cos(D));
+}
+
+float3 LG_SampleBeamPaletteLinear(float T, float PaletteIndex)
+{
+	const float TwoPi = 6.2831853;
+	const float Phase = frac(T) * TwoPi;
+	float3 Srgb;
+
+	if (PaletteIndex < 0.5)
+	{
+		// 0: Colorful — full-spectrum rainbow (cyan -> violet -> magenta -> coral -> gold -> mint)
+		Srgb = 0.56 + 0.44 * cos(Phase + float3(0.0, 2.0943951, 4.1887902));
+		const float Luma = dot(Srgb, float3(0.299, 0.587, 0.114));
+		Srgb = saturate(lerp(float3(Luma, Luma, Luma), Srgb, 1.25));
+	}
+	else if (PaletteIndex < 1.5)
+	{
+		// 1: Ocean — cyan -> electric azure -> violet
+		const float W  = 0.5 + 0.5 * cos(Phase);
+		const float W2 = 0.5 + 0.5 * sin(Phase);
+		Srgb = saturate(lerp(float3(0.10, 0.86, 1.00), float3(0.46, 0.34, 1.00), W) + float3(0.0, 0.14, 0.18) * W2);
+	}
+	else if (PaletteIndex < 2.5)
+	{
+		// 2: Sunset — coral -> rose magenta -> amber gold
+		const float W  = 0.5 + 0.5 * cos(Phase);
+		const float W2 = 0.5 + 0.5 * sin(Phase);
+		Srgb = saturate(lerp(float3(1.00, 0.42, 0.22), float3(0.96, 0.24, 0.72), W) + float3(0.15, 0.18, 0.0) * W2);
+	}
+	else if (PaletteIndex < 3.5)
+	{
+		// 3: Aurora — emerald -> aqua cyan -> orchid violet
+		const float W  = 0.5 + 0.5 * cos(Phase);
+		const float W2 = 0.5 + 0.5 * sin(Phase);
+		Srgb = saturate(lerp(float3(0.14, 0.96, 0.68), float3(0.62, 0.34, 1.00), W) + float3(0.0, 0.12, 0.15) * W2);
+	}
+	else
+	{
+		// 4: Monochrome — crystalline silver-white with subtle ice-blue shimmer
+		const float Shimmer = 0.86 + 0.14 * cos(Phase);
+		Srgb = saturate(float3(0.88, 0.94, 1.00) * Shimmer);
+	}
+
+	return LG_DecodeGamma(Srgb, 2.2);
+}
+
+FBorderBeamResult LG_EvaluateBorderBeam(
+	FLiquidGlassNode Node,
+	float2 PDef,
+	float2 HalfSize,
+	float Sdf,
+	float Mask,
+	bool bFullPath)
+{
+	FBorderBeamResult Out;
+	Out.Layer1Encoded = float3(0.0, 0.0, 0.0);
+	Out.Layer2Linear  = float3(0.0, 0.0, 0.0);
+	Out.Layer3Encoded = float3(0.0, 0.0, 0.0);
+
+	const bool  bSelected = (Node.Flags & LG_FLAG_SELECTED) != 0u;
+	const bool  bHovered  = (Node.Flags & LG_FLAG_HOVER_ACTIVE) != 0u;
+	const float BeamGain  = Node.BeamAlpha * BorderBeamIntensity * saturate(Node.GlassOpacity);
+
+	if (DiagnosticUndistorted > 0.5 || BeamGain <= 0.001)
+	{
+		return Out;
+	}
+
+	const float  Zoom     = Node.ZoomFactor;
+	const float2 SafeHalf = max(HalfSize, 1.0);
+
+	// Aspect-corrected polar angle around the Squircle perimeter.
+	const float2 NormPos    = PDef / SafeHalf;
+	const float  NormLenSq  = dot(NormPos, NormPos);
+	const float  PixelAngle = (NormLenSq > 1e-6) ? atan2(NormPos.y, NormPos.x) : 0.0;
+
+	// Magnetic cursor polar angle pointing toward the damped window-pixel pointer.
+	const float2 NodeCenterPx = Node.RectMinSize.xy + HalfSize + Node.PullShiftPx;
+	const float2 MouseNorm    = (BeamMouseWindowPx - NodeCenterPx) / SafeHalf;
+	const float  MouseLenSq   = dot(MouseNorm, MouseNorm);
+	const float  MouseAngle   = (MouseLenSq > 1e-6) ? atan2(MouseNorm.y, MouseNorm.x) : BeamOrbitPhaseRad;
+
+	// Smoothly crossfade from magnetic cursor-tracking (proximity) to rainbow orbit (hover / selected).
+	const float HoverOrbitMix = (bHovered && BorderBeamMouseValid < 0.5) ? 1.0 : saturate(Node.HoverAlpha);
+	const float OrbitMix      = bSelected ? 1.0 : HoverOrbitMix;
+
+	const float DeltaMouse = LG_AngleDelta(PixelAngle, MouseAngle);
+	const float MouseCore  = exp(-(DeltaMouse * DeltaMouse) / (0.48 * 0.48));
+	const float MouseHalo  = exp(-(DeltaMouse * DeltaMouse) / (0.98 * 0.98));
+
+	// Orbiting comet arc with subtle full-perimeter rainbow sheen while hovered / selected.
+	const float DeltaOrbit = LG_AngleDelta(PixelAngle, BeamOrbitPhaseRad);
+	const float OrbitWidth = (DeltaOrbit < 0.0) ? 1.15 : 0.62;
+	const float OrbitCore  = exp(-(DeltaOrbit * DeltaOrbit) / (OrbitWidth * OrbitWidth));
+	const float OrbitHalo  = exp(-(DeltaOrbit * DeltaOrbit) / ((OrbitWidth * 1.45) * (OrbitWidth * 1.45)));
+	const float OrbitBase  = 0.28;
+
+	const float BeamCore = lerp(MouseCore, saturate(OrbitBase + OrbitCore * 0.92), OrbitMix);
+	const float BeamHalo = lerp(MouseHalo, saturate(OrbitBase * 0.85 + OrbitHalo * 0.95), OrbitMix);
+
+	const float  PaletteT        = PixelAngle * (1.0 / 6.2831853) + 0.5 + BeamHuePhase;
+	const float3 BeamColorLinear = LG_SampleBeamPaletteLinear(PaletteT, BorderBeamPalette);
+	const float3 BeamColorEnc    = LG_EncodeGamma(BeamColorLinear, OutputEncodeInvGamma);
+
+	// Layer 1: crisp 1px border highlight arc tightly hugging the Squircle rim.
+	const float  RimSigma      = max(0.75 * Zoom, 0.55);
+	const float  RimDist       = (Sdf + 0.35 * Zoom) / RimSigma;
+	const float  RimOutsideCut = 1.0 - smoothstep(1.2 * Zoom, 3.0 * Zoom + 1.0, max(Sdf, 0.0));
+	const float  Layer1Profile = exp(-(RimDist * RimDist)) * (bFullPath ? RimOutsideCut : Mask);
+	const float3 Layer1ColLin  = lerp(BeamColorLinear, float3(1.0, 1.0, 1.0), 0.32 * pow(max(BeamCore, 0.0), 2.2));
+	const float  Layer1Energy  = Layer1Profile * (0.18 * BeamHalo + 0.92 * BeamCore) * BeamGain;
+	Out.Layer1Encoded = LG_EncodeGamma(Layer1ColLin, OutputEncodeInvGamma) * Layer1Energy;
+
+	// Layer 2: inward soft wash gradient decaying cleanly inside the node shell.
+	const float InwardDist     = max(-Sdf, 0.0);
+	const float InwardSpreadPx = max(14.0 * Zoom, 4.0);
+	const float Layer2Profile  = exp(-InwardDist / (InwardSpreadPx * 0.45)) * Mask;
+	Out.Layer2Linear = BeamColorLinear * (Layer2Profile * BeamHalo * 0.36 * BeamGain);
+
+	// Layer 3: exterior soft outer bloom (DefaultDetail / FullyZoomedIn only; skipped in MediumDetail).
+	const float BloomSpreadPx = BorderBeamBloomSpreadPx * Zoom;
+	if (bFullPath && BloomSpreadPx > 0.5)
+	{
+		const float SdfPos        = max(Sdf, 0.0);
+		const float BloomEdgeFade = 1.0 - smoothstep(BloomSpreadPx * 1.45, BloomSpreadPx * 2.15 + 1.0, SdfPos);
+		const float InnerCorona   = exp(-SdfPos / max(BloomSpreadPx * 0.18, 0.75)) * BeamCore * 0.42;
+		const float WideHalo      = exp(-SdfPos / max(BloomSpreadPx * 0.48, 1.0)) * BeamHalo * 0.36;
+		const float Layer3Energy  = (InnerCorona + WideHalo) * BloomEdgeFade * (1.0 - Mask) * BeamGain;
+		Out.Layer3Encoded = BeamColorEnc * Layer3Energy;
+	}
+
+	return Out;
+}
+
+// ---------------------------------------------------------------------------
 // Pixel shader
 // ---------------------------------------------------------------------------
 
@@ -187,7 +356,7 @@ void LiquidGlassNodePS(
 	const float  AA     = max(fwidth(Sdf), 0.75);
 	const float  Mask   = 1.0 - smoothstep(-AA, AA, Sdf);
 
-	// 3) Soft outer shadow (0 taps).
+	// 3) Soft outer shadow + analytic Border Beam (0 texture taps).
 	float ShadowAlpha = 0.0;
 	if (DiagnosticUndistorted <= 0.5 && ShadowOpacity > 1e-4 && ShadowSpreadPx > 1e-3)
 	{
@@ -198,15 +367,25 @@ void LiquidGlassNodePS(
 		ShadowAlpha *= 1.0 - smoothstep(ShadowSpreadPx * 1.15, ShadowSpreadPx * 1.55 + 1.0, SdfShadow);
 	}
 
-	if (Mask <= 0.001 && ShadowAlpha <= 0.002)
+#if !LIQUID_GLASS_SIMPLIFIED
+	const bool bFullPath = (Node.LOD >= LG_LOD_DEFAULT);
+#else
+	const bool bFullPath = false;
+#endif
+
+	const FBorderBeamResult Beam = LG_EvaluateBorderBeam(Node, PDef, HalfSize, Sdf, Mask, bFullPath);
+	const float3 ExteriorBeamRGB = Beam.Layer1Encoded + Beam.Layer3Encoded;
+	const float  ExteriorBeamMax = max(ExteriorBeamRGB.r, max(ExteriorBeamRGB.g, ExteriorBeamRGB.b));
+
+	if (Mask <= 0.001 && ShadowAlpha <= 0.002 && ExteriorBeamMax <= 0.0015)
 	{
 		discard;
 	}
 
 	if (Mask <= 0.001)
 	{
-		// Exterior soft shadow only (premultiplied blend: OutRGB + DestRGB * (1 - OutAlpha)).
-		OutColor = float4(0.0, 0.0, 0.0, saturate(ShadowAlpha));
+		// Exterior soft shadow + additive Border Beam outer bloom (premultiplied blend: OutRGB + DestRGB * (1 - OutAlpha)).
+		OutColor = float4(ExteriorBeamRGB, saturate(ShadowAlpha));
 		return;
 	}
 
@@ -228,10 +407,8 @@ void LiquidGlassNodePS(
 	const float EdgeBand = saturate(1.0 - EdgeDist / max(EdgeWidthPx * Zoom, 1.0));
 
 	float3 Transmitted;
-	bool bFullPath = false;
 
 #if !LIQUID_GLASS_SIMPLIFIED
-	bFullPath = (Node.LOD >= LG_LOD_DEFAULT);
 	if (bFullPath)
 	{
 		const float  LensRing        = smoothstep(0.55, 1.0, EdgeBand);
@@ -327,11 +504,12 @@ void LiquidGlassNodePS(
 	}
 	if ((Node.Flags & LG_FLAG_SELECTED) != 0u)
 	{
-		BevelCol += lerp(float3(1.0, 0.68, 0.18), Node.HeaderColor + 0.35, 0.35) * 0.55;
+		const float LegacySelectWeight = lerp(0.55, 0.16, saturate(BorderBeamIntensity));
+		BevelCol += lerp(float3(1.0, 0.68, 0.18), Node.HeaderColor + 0.35, 0.35) * LegacySelectWeight;
 	}
 	GlassColor += BevelCol * BevelBand * BevelHighlightStrength;
 
-	// 7) Click-point inner glow (uGlow).
+	// 7) Click-point inner glow (uGlow) + Border Beam Layer 2 inward soft wash.
 	if (bFullPath && Node.GlowAlpha > 0.001 && GlowStrength > 0.001)
 	{
 		const float2 LocalUV   = (PDef + HalfSize) / RectSize;
@@ -341,11 +519,12 @@ void LiquidGlassNodePS(
 		const float  InnerGlow = exp(-(GlowT * GlowT)) * Node.GlowAlpha * GlowStrength;
 		GlassColor += max(InnerGlowColor.rgb, 0.0) * (InnerGlow * 0.38);
 	}
+	GlassColor += Beam.Layer2Linear;
 
-	// 8) Premultiplied composite: glass body over soft shadow.
+	// 8) Premultiplied composite: glass body over soft shadow + additive Border Beam rim/outer bloom (OutAlpha unchanged).
 	const float  BodyAlpha   = Mask * Node.GlassOpacity;
 	const float  OutAlpha    = saturate(BodyAlpha + ShadowAlpha * (1.0 - BodyAlpha));
 	const float3 EncodedBody = LG_EncodeGamma(GlassColor, OutputEncodeInvGamma) * BodyAlpha;
 
-	OutColor = float4(EncodedBody, OutAlpha);
+	OutColor = float4(EncodedBody + Beam.Layer1Encoded + Beam.Layer3Encoded, OutAlpha);
 }

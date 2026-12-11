@@ -3,6 +3,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Events.h"
 #include "InputCoreTypes.h"
+#include "PanelGlassFrameCoordinator.h"
 #include "SLiquidGlassNodeSurface.h"
 #include "WallpaperGlassSettings.h"
 #include "Widgets/SWindow.h"
@@ -102,6 +103,7 @@ bool FLiquidGlassInputRouter::HandleMouseMoveEvent(FSlateApplication& SlateApp, 
 		}
 		Hovered.Reset();
 		bHasLastMouseScreenPos = false;
+		FPanelGlassFrameCoordinator::Get().NotifyMouseMoved(nullptr, FVector2f::ZeroVector);
 		return false;
 	}
 
@@ -144,6 +146,8 @@ bool FLiquidGlassInputRouter::HandleMouseMoveEvent(FSlateApplication& SlateApp, 
 	{
 		Under->NotifyMouseMoved(WindowPx);
 	}
+
+	FPanelGlassFrameCoordinator::Get().NotifyMouseMoved(Window.Get(), WindowPx);
 	return false;
 }
 

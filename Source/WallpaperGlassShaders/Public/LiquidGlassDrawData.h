@@ -33,6 +33,19 @@ namespace LiquidGlassLODLevel
 }
 
 /**
+ * Mirrors EBorderBeamPalette (WallpaperGlass/Private/WallpaperGlassSettings.h) so this render-only module
+ * stays free of UObject / UHT dependencies. Values must stay numerically identical.
+ */
+namespace LiquidGlassBeamPalette
+{
+	inline constexpr uint8 Colorful   = 0;
+	inline constexpr uint8 Ocean      = 1;
+	inline constexpr uint8 Sunset     = 2;
+	inline constexpr uint8 Aurora     = 3;
+	inline constexpr uint8 Monochrome = 4;
+}
+
+/**
  * 64-Byte GPU Instance POD (16B aligned, 4x float4/uint4 = 1 GPU cache line).
  * 坐标系：窗口像素空间（与 Slate OnPaint AllottedGeometry 及 Inputs.ElementsMatrix 一致）。
  */
@@ -53,7 +66,7 @@ struct alignas(16) FGlassNodeDrawData
 
 	// [48..63] Packed metadata (4x uint32 = 16B):
 	//   X: RGBA8_UNORM(HeaderR, HeaderG, HeaderB, HeaderHeightRatio_0_1)
-	//   Y: RGBA8_UNORM(HoverAlpha, GlowAlpha, PressAlpha, Reserved0)
+	//   Y: RGBA8_UNORM(HoverAlpha, GlowAlpha, PressAlpha, BeamAlpha)
 	//   Z: PackHalf2(CornerRadiusPx, ZoomFactor)
 	//   W: RGBA8_UNORM(TintVeil_0_1, GlassOpacity_0_1, LOD_Byte_0_4, Flags_Byte)
 	FUintVector4 PackedMeta;
@@ -88,6 +101,13 @@ struct FGlassGlobalRenderParams
 	float SquircleExponent        = 4.2f;   // 超椭圆指数 p ≈ 4.2
 	float GlowRadiusNorm          = 0.42f;  // uGlow 落点内发光归一化半径
 	float GlowStrength            = 0.55f;  // uGlow 落点内发光强度
+	FVector2f BorderBeamMouseWindowPx = FVector2f::ZeroVector; // 阻尼平滑后的鼠标窗口像素坐标 (fp32)
+	float BorderBeamOrbitPhaseRad = 0.0f;   // Hover/Selected 彩虹光束自转极角 (rad)
+	float BorderBeamHuePhase      = 0.0f;   // Hover/Selected 彩虹光谱色相流动相位 (0..1)
+	float BorderBeamIntensity     = 1.0f;   // Built-in Border Beam 三层边缘光束总强度
+	float BorderBeamBloomSpreadPx = 14.0f;  // 外扩 Outer Bloom 扩散半径（Slate 单位，随 Zoom 缩放）
+	uint8 BorderBeamPalette       = LiquidGlassBeamPalette::Colorful; // Border Beam 色板预设
+	bool bBorderBeamMouseValid    = false;  // 面板是否存在有效鼠标坐标
 	uint8 PanelLOD                = 3;      // EGraphRenderingLOD::Type (0..4)
 	bool bEnableBackbufferRefract = true;   // true = RDG 窗口背缓冲真折射；false = 预模糊壁纸回退
 	bool bDiagnosticUndistorted   = false;  // 诊断模式：直通无折射校验对齐
@@ -96,7 +116,7 @@ struct FGlassGlobalRenderParams
 /**
  * PackedMeta byte order expected by Shaders/Private/LiquidGlassCommon.ush (little endian, channel 0 = lowest byte):
  *   X: header R,G,B as LINEAR unorm8 (FLinearColor channels, no sRGB encode) + HeaderHeightRatio unorm8
- *   Y: HoverAlpha, GlowAlpha, PressAlpha, Reserved(0) as unorm8
+ *   Y: HoverAlpha, GlowAlpha, PressAlpha, BeamAlpha as unorm8
  *   Z: low 16 bits = half(CornerRadiusPx), high 16 bits = half(ZoomFactor)
  *   W: TintVeil unorm8, GlassOpacity unorm8, LOD raw byte (0..4), Flags raw byte
  * CPU packing helpers live with the producer (WallpaperGlass: LiquidGlassNodePacking.h).

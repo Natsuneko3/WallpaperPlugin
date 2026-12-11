@@ -23,6 +23,7 @@
 #include "LiquidGlassPinStyle.h"
 #include "LiquidGlassSpring.h"
 #include "PanelGlassDrawers.h"
+#include "PanelGlassFrameCoordinator.h"
 #include "Rendering/DrawElements.h"
 #include "RenderingThread.h"
 #include "RHI.h"
@@ -75,6 +76,11 @@ namespace LiquidGlassTestUtils
 		const bool bOrigBackbuffer = Settings->bEnableBackbufferRefraction;
 		const bool bOrigWires = Settings->bEnableOpticalWires;
 		const bool bOrigPins = Settings->bEnableGlassPins;
+		const float OrigBeamProximityRadius = Settings->BorderBeamProximityRadiusPx;
+		const float OrigBeamIntensity = Settings->BorderBeamIntensity;
+		const float OrigBeamRotationPeriod = Settings->BorderBeamRotationPeriod;
+		const float OrigBeamBloomSpread = Settings->BorderBeamBloomSpreadPx;
+		const EBorderBeamPalette OrigBeamPalette = Settings->BorderBeamPalette;
 
 		~FScopedGlassSettings()
 		{
@@ -90,6 +96,11 @@ namespace LiquidGlassTestUtils
 			Settings->bEnableBackbufferRefraction = bOrigBackbuffer;
 			Settings->bEnableOpticalWires = bOrigWires;
 			Settings->bEnableGlassPins = bOrigPins;
+			Settings->BorderBeamProximityRadiusPx = OrigBeamProximityRadius;
+			Settings->BorderBeamIntensity = OrigBeamIntensity;
+			Settings->BorderBeamRotationPeriod = OrigBeamRotationPeriod;
+			Settings->BorderBeamBloomSpreadPx = OrigBeamBloomSpread;
+			Settings->BorderBeamPalette = OrigBeamPalette;
 			FLiquidGlassPinStyle::Get().RefreshFromSettings();
 		}
 	};
@@ -152,6 +163,7 @@ bool FLiquidGlassPODLayoutTest::RunTest(const FString&)
 	Input.HoverAlpha = 0.80f;
 	Input.GlowAlpha = 0.65f;
 	Input.PressAlpha = 0.90f;
+	Input.BeamAlpha = 0.72f;
 	Input.CornerRadiusPx = 16.0f;
 	Input.ZoomFactor = 1.25f;
 	Input.TintVeil = 0.30f;
@@ -172,7 +184,16 @@ bool FLiquidGlassPODLayoutTest::RunTest(const FString&)
 	TestTrue(TEXT("HoverAlpha unpacks"), FMath::IsNearlyEqual(LiquidGlassPacking::UnpackUnorm8(Packed.PackedMeta.Y), 0.80f, 1.0f / 255.0f));
 	TestTrue(TEXT("GlowAlpha unpacks"), FMath::IsNearlyEqual(LiquidGlassPacking::UnpackUnorm8(Packed.PackedMeta.Y >> 8), 0.65f, 1.0f / 255.0f));
 	TestTrue(TEXT("PressAlpha unpacks"), FMath::IsNearlyEqual(LiquidGlassPacking::UnpackUnorm8(Packed.PackedMeta.Y >> 16), 0.90f, 1.0f / 255.0f));
-	TestEqual(TEXT("Reserved animation byte is zero"), (Packed.PackedMeta.Y >> 24) & 0xFFu, 0u);
+	TestTrue(TEXT("BeamAlpha unpacks from PackedMeta.Y byte 3"), FMath::IsNearlyEqual(LiquidGlassPacking::UnpackUnorm8(Packed.PackedMeta.Y >> 24), 0.72f, 1.0f / 255.0f));
+
+	const FGlassNodeDrawData DefaultPacked = LiquidGlassPacking::PackNode(LiquidGlassPacking::FNodePackInput());
+	TestEqual(TEXT("Default BeamAlpha packs to zero"), (DefaultPacked.PackedMeta.Y >> 24) & 0xFFu, 0u);
+
+	TestEqual(TEXT("BeamPalette Colorful parity"), static_cast<uint8>(EBorderBeamPalette::Colorful), LiquidGlassBeamPalette::Colorful);
+	TestEqual(TEXT("BeamPalette Ocean parity"), static_cast<uint8>(EBorderBeamPalette::Ocean), LiquidGlassBeamPalette::Ocean);
+	TestEqual(TEXT("BeamPalette Sunset parity"), static_cast<uint8>(EBorderBeamPalette::Sunset), LiquidGlassBeamPalette::Sunset);
+	TestEqual(TEXT("BeamPalette Aurora parity"), static_cast<uint8>(EBorderBeamPalette::Aurora), LiquidGlassBeamPalette::Aurora);
+	TestEqual(TEXT("BeamPalette Monochrome parity"), static_cast<uint8>(EBorderBeamPalette::Monochrome), LiquidGlassBeamPalette::Monochrome);
 
 	float UnpackedRadius = 0.0f;
 	float UnpackedZoom = 0.0f;
@@ -346,6 +367,8 @@ bool FLiquidGlassFiveTierLODTest::RunTest(const FString&)
 		TestFalse(TEXT("Low/Lowest disables pull physics"), LiquidGlassLOD::AllowsPullPhysics(LowLod));
 		TestFalse(TEXT("Low/Lowest disables press physics"), LiquidGlassLOD::AllowsPressPhysics(LowLod));
 		TestFalse(TEXT("Low/Lowest disables wire pulse"), LiquidGlassLOD::AllowsWirePulse(LowLod));
+		TestFalse(TEXT("Low/Lowest skips Border Beam"), LiquidGlassLOD::AllowsBorderBeam(LowLod));
+		TestFalse(TEXT("Low/Lowest skips Border Beam outer bloom"), LiquidGlassLOD::AllowsBorderBeamOuterBloom(LowLod));
 	}
 
 	// MediumDetail (2): 2-pass simplified pyramid, no dispersion/pull, press allowed, 2 wire layers
@@ -357,6 +380,8 @@ bool FLiquidGlassFiveTierLODTest::RunTest(const FString&)
 	TestFalse(TEXT("MediumDetail disables pull gel stretch"), LiquidGlassLOD::AllowsPullPhysics(MedLod));
 	TestTrue(TEXT("MediumDetail retains press scale"), LiquidGlassLOD::AllowsPressPhysics(MedLod));
 	TestFalse(TEXT("MediumDetail disables wire pulse"), LiquidGlassLOD::AllowsWirePulse(MedLod));
+	TestTrue(TEXT("MediumDetail retains lightweight Border Beam edge highlight"), LiquidGlassLOD::AllowsBorderBeam(MedLod));
+	TestFalse(TEXT("MediumDetail skips Border Beam exterior outer bloom"), LiquidGlassLOD::AllowsBorderBeamOuterBloom(MedLod));
 
 	// DefaultDetail (3) & FullyZoomedIn (4): full 4-pass pyramid, 5~6 tap shader, 3-layer fiber + pulse, full springs
 	for (int32 HighLod : { static_cast<int32>(EGraphRenderingLOD::DefaultDetail), static_cast<int32>(EGraphRenderingLOD::FullyZoomedIn) })
@@ -368,6 +393,8 @@ bool FLiquidGlassFiveTierLODTest::RunTest(const FString&)
 		TestTrue(TEXT("Default/FullyZoomedIn enables pull physics"), LiquidGlassLOD::AllowsPullPhysics(HighLod));
 		TestTrue(TEXT("Default/FullyZoomedIn enables press physics"), LiquidGlassLOD::AllowsPressPhysics(HighLod));
 		TestTrue(TEXT("Default/FullyZoomedIn enables wire light pulse"), LiquidGlassLOD::AllowsWirePulse(HighLod));
+		TestTrue(TEXT("Default/FullyZoomedIn enables Border Beam"), LiquidGlassLOD::AllowsBorderBeam(HighLod));
+		TestTrue(TEXT("Default/FullyZoomedIn enables Border Beam outer bloom"), LiquidGlassLOD::AllowsBorderBeamOuterBloom(HighLod));
 	}
 
 	return true;
@@ -1602,6 +1629,358 @@ bool FLiquidGlassZoomOutLowLODTest::RunTest(const FString&)
 		TestTrue(FString::Printf(TEXT("Small DefaultDetail(0.50x) interior does not clip to white (MaxRGB=%d)"), MaxSmallDefaultRGB),
 			MaxSmallDefaultRGB < 200);
 	}
+
+	return true;
+}
+
+// ============================================================================
+// 9. Built-In Border Beam (Proximity Magnetics, Rainbow Orbit & D3D12 Readback)
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLiquidGlassBorderBeamTest,
+	"Wallpaper.Glass.BorderBeam",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLiquidGlassBorderBeamTest::RunTest(const FString&)
+{
+	using namespace LiquidGlassDispersionTest;
+
+	// 1) Render-param defaults, config-safe bounds & clamping (built-in, no enable toggle)
+	{
+		const FGlassGlobalRenderParams DefaultRenderParams;
+		TestTrue(TEXT("Default render BorderBeamIntensity is 1.0"),
+			FMath::IsNearlyEqual(DefaultRenderParams.BorderBeamIntensity, 1.0f, 1e-4f));
+		TestTrue(TEXT("Default render BorderBeamBloomSpreadPx is 14.0px"),
+			FMath::IsNearlyEqual(DefaultRenderParams.BorderBeamBloomSpreadPx, 14.0f, 1e-4f));
+		TestEqual(TEXT("Default render BorderBeamPalette is Colorful rainbow"),
+			DefaultRenderParams.BorderBeamPalette, LiquidGlassBeamPalette::Colorful);
+
+		// Note: UWallpaperGlassSettings uses Config=EditorPerProjectUserSettings, so local user .ini overrides
+		// (e.g., BorderBeamPalette=Sunset in Saved/Config) are loaded into FreshSettings; verify valid bounds + clamping.
+		TStrongObjectPtr<UWallpaperGlassSettings> FreshSettings(
+			NewObject<UWallpaperGlassSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+		TestTrue(TEXT("Loaded BorderBeamProximityRadiusPx stays within valid [0, 160] range"),
+			FreshSettings->BorderBeamProximityRadiusPx >= 0.0f && FreshSettings->BorderBeamProximityRadiusPx <= 160.0f);
+		TestTrue(TEXT("Loaded BorderBeamIntensity stays within valid [0, 2] range"),
+			FreshSettings->BorderBeamIntensity >= 0.0f && FreshSettings->BorderBeamIntensity <= 2.0f);
+		TestTrue(TEXT("Loaded BorderBeamRotationPeriod stays within valid [0.6, 12] range"),
+			FreshSettings->BorderBeamRotationPeriod >= 0.6f && FreshSettings->BorderBeamRotationPeriod <= 12.0f);
+		TestTrue(TEXT("Loaded BorderBeamBloomSpreadPx stays within valid [0, 28] range"),
+			FreshSettings->BorderBeamBloomSpreadPx >= 0.0f && FreshSettings->BorderBeamBloomSpreadPx <= 28.0f);
+		TestTrue(TEXT("Loaded BorderBeamPalette is a valid EBorderBeamPalette entry"),
+			static_cast<uint8>(FreshSettings->BorderBeamPalette) <= static_cast<uint8>(EBorderBeamPalette::Monochrome));
+
+		FPropertyChangedEvent DummyEvent(nullptr);
+		FreshSettings->BorderBeamProximityRadiusPx = -10.0f;
+		FreshSettings->BorderBeamIntensity = -1.0f;
+		FreshSettings->BorderBeamRotationPeriod = 0.05f;
+		FreshSettings->BorderBeamBloomSpreadPx = -5.0f;
+		FreshSettings->PostEditChangeProperty(DummyEvent);
+		TestEqual(TEXT("Negative ProximityRadius clamps to 0.0"), FreshSettings->BorderBeamProximityRadiusPx, 0.0f);
+		TestEqual(TEXT("Negative BeamIntensity clamps to 0.0"), FreshSettings->BorderBeamIntensity, 0.0f);
+		TestTrue(TEXT("Too-fast RotationPeriod clamps to 0.6s"), FMath::IsNearlyEqual(FreshSettings->BorderBeamRotationPeriod, 0.6f, 1e-4f));
+		TestEqual(TEXT("Negative BloomSpread clamps to 0.0"), FreshSettings->BorderBeamBloomSpreadPx, 0.0f);
+
+		FreshSettings->BorderBeamProximityRadiusPx = 500.0f;
+		FreshSettings->BorderBeamIntensity = 10.0f;
+		FreshSettings->BorderBeamRotationPeriod = 99.0f;
+		FreshSettings->BorderBeamBloomSpreadPx = 200.0f;
+		FreshSettings->PostEditChangeProperty(DummyEvent);
+		TestEqual(TEXT("Excessive ProximityRadius clamps to 160.0"), FreshSettings->BorderBeamProximityRadiusPx, 160.0f);
+		TestEqual(TEXT("Excessive BeamIntensity clamps to 2.0"), FreshSettings->BorderBeamIntensity, 2.0f);
+		TestEqual(TEXT("Excessive RotationPeriod clamps to 12.0"), FreshSettings->BorderBeamRotationPeriod, 12.0f);
+		TestEqual(TEXT("Excessive BloomSpread clamps to 28.0"), FreshSettings->BorderBeamBloomSpreadPx, 28.0f);
+	}
+
+	// 2) Magnetic proximity distance & multi-node smoothstep brightening
+	{
+		const FVector2f NodeAMin(100.0f, 100.0f);
+		const FVector2f NodeASize(160.0f, 100.0f);
+		const FVector2f NodeBMin(300.0f, 100.0f);
+		const FVector2f NodeBSize(160.0f, 100.0f);
+
+		TestEqual(TEXT("Interior point has 0 distance"),
+			FPanelBorderBeamState::ComputePointToRectDistancePx(FVector2f(150.0f, 150.0f), NodeAMin, NodeASize), 0.0f);
+		TestEqual(TEXT("Border point has 0 distance"),
+			FPanelBorderBeamState::ComputePointToRectDistancePx(FVector2f(260.0f, 150.0f), NodeAMin, NodeASize), 0.0f);
+		TestTrue(TEXT("Horizontal outside distance is exact"),
+			FMath::IsNearlyEqual(FPanelBorderBeamState::ComputePointToRectDistancePx(FVector2f(280.0f, 150.0f), NodeAMin, NodeASize), 20.0f, 1e-4f));
+		TestTrue(TEXT("Diagonal corner distance follows Euclidean metric (3-4-5)"),
+			FMath::IsNearlyEqual(FPanelBorderBeamState::ComputePointToRectDistancePx(FVector2f(290.0f, 240.0f), NodeAMin, NodeASize), 50.0f, 1e-4f));
+
+		constexpr float Radius = 64.0f;
+		const float A0 = FPanelBorderBeamState::ComputeProximityAlpha(0.0f, Radius);
+		const float A16 = FPanelBorderBeamState::ComputeProximityAlpha(16.0f, Radius);
+		const float A32 = FPanelBorderBeamState::ComputeProximityAlpha(32.0f, Radius);
+		const float A48 = FPanelBorderBeamState::ComputeProximityAlpha(48.0f, Radius);
+		const float A64 = FPanelBorderBeamState::ComputeProximityAlpha(64.0f, Radius);
+		const float A96 = FPanelBorderBeamState::ComputeProximityAlpha(96.0f, Radius);
+
+		TestEqual(TEXT("Hovered (Dist <= 0) resolves to full BeamAlpha 1.0"), A0, 1.0f);
+		TestTrue(TEXT("Mid-radius smoothstep evaluates to 0.5"), FMath::IsNearlyEqual(A32, 0.5f, 1e-4f));
+		TestEqual(TEXT("At proximity boundary BeamAlpha is 0.0"), A64, 0.0f);
+		TestEqual(TEXT("Beyond proximity boundary BeamAlpha is 0.0"), A96, 0.0f);
+		TestTrue(TEXT("Proximity curve is strictly monotonic decreasing"), A0 > A16 && A16 > A32 && A32 > A48 && A48 > A64);
+
+		// Cursor positioned in the 40px gap between NodeA and NodeB brightens BOTH nodes simultaneously
+		const FVector2f GapCursor(280.0f, 150.0f);
+		const float AlphaA = FPanelBorderBeamState::ComputeProximityAlpha(
+			FPanelBorderBeamState::ComputePointToRectDistancePx(GapCursor, NodeAMin, NodeASize), Radius);
+		const float AlphaB = FPanelBorderBeamState::ComputeProximityAlpha(
+			FPanelBorderBeamState::ComputePointToRectDistancePx(GapCursor, NodeBMin, NodeBSize), Radius);
+		TestTrue(TEXT("Multi-node magnetic proximity brightens both neighboring nodes simultaneously"),
+			AlphaA > 0.70f && AlphaB > 0.70f && FMath::IsNearlyEqual(AlphaA, AlphaB, 1e-4f));
+	}
+
+	// 3) Panel-level damping convergence (0-Tick rest) & Hover/Selected continuous rainbow orbit
+	{
+		FPanelBorderBeamState Beam;
+		TestTrue(TEXT("Fresh Border Beam state starts at rest"), Beam.IsDampingAtRest());
+		TestFalse(TEXT("Resting Border Beam does not keep panel timer alive"),
+			Beam.Step(1.0f / 60.0f, EGlassTempo::Default, 3.2f, /*bOrbitActive=*/false));
+
+		const int32 KeyA = 1;
+		const int32 KeyB = 2;
+		Beam.bHasMouse = true;
+		Beam.SmoothedMouseWindowPx = FVector2f(220.0f, 150.0f);
+		Beam.TargetMouseWindowPx = FVector2f(280.0f, 150.0f);
+		Beam.NodeAlphas.Add(&KeyA, FPanelBorderBeamState::FNodeBeamEntry{ 0.0f, 0.76f, 1ull, false, false });
+		Beam.NodeAlphas.Add(&KeyB, FPanelBorderBeamState::FNodeBeamEntry{ 0.0f, 0.52f, 1ull, false, false });
+
+		bool bConvergedProximity = false;
+		for (int32 StepIdx = 0; StepIdx < 180; ++StepIdx)
+		{
+			if (!Beam.Step(1.0f / 60.0f, EGlassTempo::Default, 3.2f, /*bOrbitActive=*/false))
+			{
+				bConvergedProximity = true;
+				break;
+			}
+		}
+		TestTrue(TEXT("Stationary proximity damping converges and signals panel ActiveTimer stop"), bConvergedProximity);
+		TestTrue(TEXT("Smoothed mouse window coordinate converges to target"),
+			Beam.SmoothedMouseWindowPx.Equals(Beam.TargetMouseWindowPx, FPanelBorderBeamState::MouseRestEpsilon));
+		TestTrue(TEXT("NodeA proximity alpha converges cleanly"),
+			FMath::IsNearlyEqual(Beam.NodeAlphas[&KeyA].CurrentAlpha, 0.76f, 1e-3f));
+		TestTrue(TEXT("NodeB proximity alpha converges cleanly"),
+			FMath::IsNearlyEqual(Beam.NodeAlphas[&KeyB].CurrentAlpha, 0.52f, 1e-3f));
+		TestEqual(TEXT("Proximity-only state does not advance orbit angle"), Beam.OrbitPhaseRad, 0.0f);
+		TestEqual(TEXT("Proximity-only state does not advance hue flow"), Beam.HuePhaseCycles, 0.0f);
+
+		// Moving away fades all nodes to 0 and prunes entries so timer stops at 0-Tick rest
+		Beam.NodeAlphas[&KeyA].TargetAlpha = 0.0f;
+		Beam.NodeAlphas[&KeyB].TargetAlpha = 0.0f;
+		bool bFadedOut = false;
+		for (int32 StepIdx = 0; StepIdx < 240; ++StepIdx)
+		{
+			if (!Beam.Step(1.0f / 60.0f, EGlassTempo::Default, 3.2f, /*bOrbitActive=*/false))
+			{
+				bFadedOut = true;
+				break;
+			}
+		}
+		TestTrue(TEXT("Leaving proximity fades out cleanly and stops timer"), bFadedOut);
+		TestEqual(TEXT("Converged zero entries are pruned from NodeAlphas"), Beam.NodeAlphas.Num(), 0);
+
+		// Hover / Selected activates continuous rainbow orbit + hue flow
+		constexpr float PeriodSec = 3.2f;
+		bool bKeptAliveAllSteps = true;
+		for (int32 StepIdx = 0; StepIdx < 30; ++StepIdx) // 0.5s at 60Hz
+		{
+			const bool bContinue = Beam.Step(1.0f / 60.0f, EGlassTempo::Default, PeriodSec, /*bOrbitActive=*/true);
+			bKeptAliveAllSteps = bKeptAliveAllSteps && bContinue;
+		}
+		TestTrue(TEXT("Hover/Selected keeps panel ActiveTimer alive for continuous orbit"), bKeptAliveAllSteps);
+		const float ExpectedOrbit = UE_TWO_PI * (0.5f / PeriodSec);
+		const float ExpectedHue = 0.5f / (PeriodSec * FPanelBorderBeamState::HueToOrbitRatio);
+		TestTrue(TEXT("OrbitPhaseRad advances accurately with RotationPeriod"),
+			FMath::IsNearlyEqual(Beam.OrbitPhaseRad, ExpectedOrbit, 1e-2f));
+		TestTrue(TEXT("HuePhaseCycles advances smoothly for rainbow spectral flow"),
+			FMath::IsNearlyEqual(Beam.HuePhaseCycles, ExpectedHue, 1e-2f));
+
+		// Extreme frame-time spike stability (no NaN)
+		for (int32 SpikeIdx = 0; SpikeIdx < 10; ++SpikeIdx)
+		{
+			Beam.Step(2.5f, EGlassTempo::Quick, PeriodSec, /*bOrbitActive=*/true);
+			TestFalse(TEXT("OrbitPhaseRad stays finite under huge dt"), FMath::IsNaN(Beam.OrbitPhaseRad));
+			TestFalse(TEXT("HuePhaseCycles stays finite under huge dt"), FMath::IsNaN(Beam.HuePhaseCycles));
+			TestFalse(TEXT("SmoothedMouseWindowPx stays finite under huge dt"), Beam.SmoothedMouseWindowPx.ContainsNaN());
+		}
+
+		// Partial-repaint grace window: unseen selected node survives < UnseenPassGrace passes without 1-frame blackout,
+		// then fades out cleanly once unseen >= UnseenPassGrace passes.
+		Beam.Reset();
+		Beam.PaintPassSerial = 10;
+		Beam.NodeAlphas.Add(&KeyA, FPanelBorderBeamState::FNodeBeamEntry{ 1.0f, 1.0f, 10ull, false, true });
+		Beam.BeginPaintPass(); // Pass 11 (1 unseen pass)
+		Beam.BeginPaintPass(); // Pass 12 (2 unseen passes)
+		TestTrue(TEXT("Selected node survives partial repaint within grace window without flashing off"),
+			Beam.HasAnyOrbitNode() && Beam.NodeAlphas.Contains(&KeyA) && FMath::IsNearlyEqual(Beam.NodeAlphas[&KeyA].CurrentAlpha, 1.0f, 1e-4f));
+		Beam.BeginPaintPass(); // Pass 13 (3 unseen passes)
+		Beam.BeginPaintPass(); // Pass 14 (4 unseen passes == UnseenPassGrace)
+		TestFalse(TEXT("Culled/offscreen node clears orbit flag after UnseenPassGrace passes"), Beam.HasAnyOrbitNode());
+		TestEqual(TEXT("Culled/offscreen node sets TargetAlpha=0 for smooth fade instead of abrupt wipe"),
+			Beam.NodeAlphas[&KeyA].TargetAlpha, 0.0f);
+		TestTrue(TEXT("Culled/offscreen node keeps CurrentAlpha=1.0 on grace boundary so it fades smoothly"),
+			FMath::IsNearlyEqual(Beam.NodeAlphas[&KeyA].CurrentAlpha, 1.0f, 1e-4f));
+	}
+
+	// 4) D3D12 GPU RDG pixel readback: Layer 1 edge arc, Layer 2 inward wash, Layer 3 outer bloom,
+	//    directional cursor tracking, rainbow orbit rotation, resting/diagnostic/MediumDetail safety
+	if (GUsingNullRHI || !FSlateApplication::IsInitialized())
+	{
+		AddError(TEXT("BorderBeam GPU readback requires an active RHI and SlateApplication."));
+		return false;
+	}
+
+	FDispersionRenderHarness Harness;
+	const TSharedRef<SWidget> BlackBg = MakeColorQuad(FLinearColor::Black);
+
+	auto MakeBeamTestParams = [](uint8 LOD, float BeamIntensity, float BloomSpreadPx,
+		const FVector2f& MousePx, bool bMouseValid, float OrbitRad, float HuePhase, bool bDiagnostic = false)
+	{
+		FGlassGlobalRenderParams Params = MakePureOpticalParams(0.0f, 0.0f, LOD);
+		Params.RefractionPx = 0.0f;
+		Params.BevelHighlightStrength = 0.0f;
+		Params.ShadowSpreadPx = 0.0f;
+		Params.ShadowOpacity = 0.0f;
+		Params.GlowStrength = 0.0f;
+		Params.BorderBeamIntensity = BeamIntensity;
+		Params.BorderBeamBloomSpreadPx = BloomSpreadPx;
+		Params.BorderBeamPalette = LiquidGlassBeamPalette::Colorful;
+		Params.BorderBeamMouseWindowPx = MousePx;
+		Params.bBorderBeamMouseValid = bMouseValid;
+		Params.BorderBeamOrbitPhaseRad = OrbitRad;
+		Params.BorderBeamHuePhase = HuePhase;
+		Params.bDiagnosticUndistorted = bDiagnostic;
+		return Params;
+	};
+
+	auto MakeBeamNode = [](float BeamAlpha, uint32 Flags, uint8 LOD = LiquidGlassLODLevel::DefaultDetail)
+	{
+		LiquidGlassPacking::FNodePackInput Input;
+		Input.RectMinPx = FVector2f(36.0f, 36.0f);
+		Input.RectSizePx = FVector2f(56.0f, 56.0f);
+		Input.CornerRadiusPx = 12.0f;
+		Input.ZoomFactor = 1.0f;
+		Input.TintVeil = 0.0f;
+		Input.GlassOpacity = 1.0f;
+		Input.BeamAlpha = BeamAlpha;
+		Input.LOD = LOD;
+		Input.Flags = Flags;
+		return LiquidGlassPacking::PackNode(Input);
+	};
+
+	auto SampleRowMaxRGB = [](const TArray<FColor>& Pixels, int32 Y, int32 X0, int32 X1) -> int32
+	{
+		int32 Peak = 0;
+		for (int32 X = X0; X <= X1; ++X)
+		{
+			const FColor& Px = Pixels[Y * TargetExtent + X];
+			Peak = FMath::Max(Peak, FMath::Max3(int32(Px.R), int32(Px.G), int32(Px.B)));
+		}
+		return Peak;
+	};
+
+	// A) Resting node (BeamAlpha = 0, unselected): 0 border highlight, 0 outer bloom
+	TArray<FColor> RestingPixels;
+	if (!Harness.DrawScene(BlackBg,
+			MakeBeamTestParams(LiquidGlassLODLevel::DefaultDetail, 1.0f, 10.0f, FVector2f(16.0f, 64.0f), true, 0.0f, 0.0f),
+			MakeBeamNode(0.0f, LiquidGlassFlags::None), RestingPixels))
+	{
+		AddError(TEXT("Failed to render resting Border Beam baseline."));
+		return false;
+	}
+	TestTrue(TEXT("Resting node (BeamAlpha=0) emits zero edge/outer beam pixels"),
+		SampleRowMaxRGB(RestingPixels, MidRowY, 10, 118) <= 2);
+
+	// B) Proximity magnetic beam facing cursor at (16, 64) (20px left of left edge X=36)
+	TArray<FColor> ProximityPixels;
+	if (!Harness.DrawScene(BlackBg,
+			MakeBeamTestParams(LiquidGlassLODLevel::DefaultDetail, 1.0f, 10.0f, FVector2f(16.0f, 64.0f), true, 0.0f, 0.0f),
+			MakeBeamNode(0.85f, LiquidGlassFlags::None), ProximityPixels))
+	{
+		AddError(TEXT("Failed to render proximity magnetic Border Beam."));
+		return false;
+	}
+
+	const int32 LeftEdgePeak = SampleRowMaxRGB(ProximityPixels, MidRowY, 35, 37);
+	const int32 RightEdgePeak = SampleRowMaxRGB(ProximityPixels, MidRowY, 91, 93);
+	const int32 LeftWashPeak = SampleRowMaxRGB(ProximityPixels, MidRowY, 39, 44);
+	const int32 CenterPeak = SampleRowMaxRGB(ProximityPixels, MidRowY, 62, 66);
+	const int32 LeftOuterBloomPeak = SampleRowMaxRGB(ProximityPixels, MidRowY, 29, 34);
+	const int32 FarExteriorPeak = SampleRowMaxRGB(ProximityPixels, MidRowY, 8, 12);
+
+	TestTrue(FString::Printf(TEXT("Layer 1 crisp edge arc illuminates cursor-facing border (LeftEdge=%d)"), LeftEdgePeak),
+		LeftEdgePeak >= 90);
+	TestTrue(FString::Printf(TEXT("Magnetic beam aims toward cursor rather than opposite edge (Left=%d, Right=%d)"), LeftEdgePeak, RightEdgePeak),
+		LeftEdgePeak > RightEdgePeak + 50);
+	TestTrue(FString::Printf(TEXT("Layer 2 inward soft wash glows inside border and decays toward center (Wash=%d, Center=%d)"), LeftWashPeak, CenterPeak),
+		LeftWashPeak >= 15 && LeftWashPeak > CenterPeak + 10);
+	TestTrue(FString::Printf(TEXT("Layer 3 outer bloom illuminates exterior pixels outside Squircle border (Outer=%d)"), LeftOuterBloomPeak),
+		LeftOuterBloomPeak >= 25);
+	TestTrue(FString::Printf(TEXT("Layer 3 outer bloom fades cleanly to 0 before quad edge (FarExterior=%d)"), FarExteriorPeak),
+		FarExteriorPeak <= 2);
+
+	// C) Selected rainbow orbit at two phases (Orbit = 0 on right edge vs Orbit = PI on left edge)
+	TArray<FColor> OrbitRightPixels;
+	TArray<FColor> OrbitLeftPixels;
+	if (!Harness.DrawScene(BlackBg,
+			MakeBeamTestParams(LiquidGlassLODLevel::DefaultDetail, 1.0f, 10.0f, FVector2f::ZeroVector, false, 0.0f, 0.0f),
+			MakeBeamNode(1.0f, LiquidGlassFlags::Selected), OrbitRightPixels)
+		|| !Harness.DrawScene(BlackBg,
+			MakeBeamTestParams(LiquidGlassLODLevel::DefaultDetail, 1.0f, 10.0f, FVector2f::ZeroVector, false, UE_PI, 0.35f),
+			MakeBeamNode(1.0f, LiquidGlassFlags::Selected), OrbitLeftPixels))
+	{
+		AddError(TEXT("Failed to render Selected rainbow orbit Border Beam phases."));
+		return false;
+	}
+
+	const int32 OrbitARight = SampleRowMaxRGB(OrbitRightPixels, MidRowY, 91, 93);
+	const int32 OrbitALeft = SampleRowMaxRGB(OrbitRightPixels, MidRowY, 35, 37);
+	const int32 OrbitBRight = SampleRowMaxRGB(OrbitLeftPixels, MidRowY, 91, 93);
+	const int32 OrbitBLeft = SampleRowMaxRGB(OrbitLeftPixels, MidRowY, 35, 37);
+	TestTrue(FString::Printf(TEXT("Orbit phase 0 concentrates bright beam on right border (Right=%d, Left=%d)"), OrbitARight, OrbitALeft),
+		OrbitARight > OrbitALeft + 40);
+	TestTrue(FString::Printf(TEXT("Orbit phase PI rotates bright beam to left border (Left=%d, Right=%d)"), OrbitBLeft, OrbitBRight),
+		OrbitBLeft > OrbitBRight + 40);
+
+	// Verify Colorful rainbow spectrum exhibits strong RGB chroma separation along the border
+	int32 MaxRainbowChroma = 0;
+	for (const FIntPoint& Pt : { FIntPoint(92, 64), FIntPoint(36, 64), FIntPoint(64, 36), FIntPoint(64, 92) })
+	{
+		MaxRainbowChroma = FMath::Max(MaxRainbowChroma, MaxChannelSpread(OrbitRightPixels[Pt.Y * TargetExtent + Pt.X]));
+	}
+	TestTrue(FString::Printf(TEXT("Colorful rainbow palette renders vivid multi-channel spectrum (MaxChroma=%d)"), MaxRainbowChroma),
+		MaxRainbowChroma >= 45);
+
+	// D) DiagnosticUndistorted completely skips Border Beam
+	TArray<FColor> DiagPixels;
+	if (!Harness.DrawScene(BlackBg,
+			MakeBeamTestParams(LiquidGlassLODLevel::DefaultDetail, 1.0f, 10.0f, FVector2f(16.0f, 64.0f), true, 0.0f, 0.0f, /*bDiagnostic=*/true),
+			MakeBeamNode(1.0f, LiquidGlassFlags::Selected), DiagPixels))
+	{
+		AddError(TEXT("Failed to render DiagnosticUndistorted Border Beam skip check."));
+		return false;
+	}
+	TestTrue(TEXT("DiagnosticUndistorted completely skips Border Beam rendering"),
+		SampleRowMaxRGB(DiagPixels, MidRowY, 10, 118) <= 2);
+
+	// E) MediumDetail (LIQUID_GLASS_SIMPLIFIED) retains lightweight interior border arc while skipping exterior outer bloom
+	TArray<FColor> MediumBeamPixels;
+	if (!Harness.DrawScene(BlackBg,
+			MakeBeamTestParams(LiquidGlassLODLevel::MediumDetail, 1.0f, 10.0f, FVector2f(16.0f, 64.0f), true, 0.0f, 0.0f),
+			MakeBeamNode(1.0f, LiquidGlassFlags::None, LiquidGlassLODLevel::MediumDetail), MediumBeamPixels))
+	{
+		AddError(TEXT("Failed to render MediumDetail Border Beam LOD check."));
+		return false;
+	}
+	const int32 MedInteriorEdge = SampleRowMaxRGB(MediumBeamPixels, MidRowY, 36, 40);
+	const int32 MedExteriorOuter = SampleRowMaxRGB(MediumBeamPixels, MidRowY, 26, 33);
+	TestTrue(FString::Printf(TEXT("MediumDetail retains lightweight interior edge highlight (Edge=%d)"), MedInteriorEdge),
+		MedInteriorEdge >= 40);
+	TestTrue(FString::Printf(TEXT("MediumDetail skips exterior outer bloom to save fill-rate (Outer=%d)"), MedExteriorOuter),
+		MedExteriorOuter <= 2);
 
 	return true;
 }

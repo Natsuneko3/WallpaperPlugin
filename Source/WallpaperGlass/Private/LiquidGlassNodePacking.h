@@ -9,7 +9,7 @@
  *
  * PackedMeta layout (little endian bytes, R is the lowest byte):
  *   X: RGBA8_UNORM(HeaderR, HeaderG, HeaderB, HeaderHeightRatio)
- *   Y: RGBA8_UNORM(HoverAlpha, GlowAlpha, PressAlpha, Reserved0)
+ *   Y: RGBA8_UNORM(HoverAlpha, GlowAlpha, PressAlpha, BeamAlpha)
  *   Z: PackHalf2(CornerRadiusPx, ZoomFactor)          (low 16 bits = x, high 16 bits = y)
  *   W: RGBA8(TintVeil UNORM, GlassOpacity UNORM, LOD raw byte 0..4, Flags raw byte)
  */
@@ -65,6 +65,7 @@ namespace LiquidGlassPacking
 		float HoverAlpha = 0.0f;
 		float GlowAlpha = 0.0f;
 		float PressAlpha = 0.0f;
+		float BeamAlpha = 0.0f;
 		float CornerRadiusPx = 16.0f;
 		float ZoomFactor = 1.0f;
 		float TintVeil = 0.22f;
@@ -81,7 +82,7 @@ namespace LiquidGlassPacking
 		Data.DeformInvMat = Input.DeformInvMat;
 		Data.InteractionParams = FVector4f(Input.PullShiftPx.X, Input.PullShiftPx.Y, Input.MouseLocalUV.X, Input.MouseLocalUV.Y);
 		Data.PackedMeta.X = PackUnorm4x8(Input.HeaderColor.R, Input.HeaderColor.G, Input.HeaderColor.B, Input.HeaderHeightRatio);
-		Data.PackedMeta.Y = PackUnorm4x8(Input.HoverAlpha, Input.GlowAlpha, Input.PressAlpha, 0.0f);
+		Data.PackedMeta.Y = PackUnorm4x8(Input.HoverAlpha, Input.GlowAlpha, Input.PressAlpha, Input.BeamAlpha);
 		Data.PackedMeta.Z = PackHalf2(Input.CornerRadiusPx, Input.ZoomFactor);
 		Data.PackedMeta.W = PackBytes(PackUnorm8(Input.TintVeil), PackUnorm8(Input.GlassOpacity),
 			static_cast<uint32>(FMath::Clamp<int32>(Input.LOD, 0, 4)), Input.Flags & 0xFFu);
