@@ -3,7 +3,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Math/Vector2D.h"
 #include "Math/Vector4.h"
 #include "Math/IntVector.h"
 
@@ -31,19 +30,6 @@ namespace LiquidGlassLODLevel
 	inline constexpr uint8 MediumDetail  = 2;
 	inline constexpr uint8 DefaultDetail = 3;
 	inline constexpr uint8 FullyZoomedIn = 4;
-}
-
-/**
- * Border Beam palette presets (mirrors EGlassBeamPalette in WallpaperGlassSettings.h so this
- * render-only module does not depend on UObject/settings types).
- */
-namespace LiquidGlassBeamPalette
-{
-	inline constexpr uint8 Colorful = 0;
-	inline constexpr uint8 Ocean    = 1;
-	inline constexpr uint8 Sunset   = 2;
-	inline constexpr uint8 Semantic = 3;
-	inline constexpr uint8 Custom   = 4;
 }
 
 /**
@@ -105,25 +91,6 @@ struct FGlassGlobalRenderParams
 	uint8 PanelLOD                = 3;      // EGraphRenderingLOD::Type (0..4)
 	bool bEnableBackbufferRefract = true;   // true = RDG 窗口背缓冲真折射；false = 预模糊壁纸回退
 	bool bDiagnosticUndistorted   = false;  // 诊断模式：直通无折射校验对齐
-
-	// --- Border Beam (per-panel mouse-following border illumination pass) ---
-	FVector2f MouseWindowPx          = FVector2f(-100000.0f, -100000.0f); // 原始鼠标窗口像素坐标
-	FVector2f SmoothedMouseWindowPx  = FVector2f(-100000.0f, -100000.0f); // 指数平滑后的鼠标窗口像素坐标
-	FVector2f MouseVelocityPx        = FVector2f::ZeroVector;             // 鼠标移动速度（窗口像素/秒）
-	FLinearColor BeamColorA          = FLinearColor(0.08f, 0.78f, 1.0f, 1.0f); // Custom 配色主色（Linear）
-	FLinearColor BeamColorB          = FLinearColor(0.85f, 0.18f, 0.96f, 1.0f); // Custom 配色辅色（Linear）
-	float BeamTimeSeconds            = 0.0f;   // 单调循环动画时间（秒）
-	float BeamPointerPresence        = 0.0f;   // 面板内鼠标存在感平滑权重 (0..1)
-	float BeamStrength               = 1.05f;  // 光束总强度 (0..2.5)
-	float BeamCoreWidthPx            = 1.6f;   // 核心亮线宽度（Slate px；Shader 内设 1px 物理下限）
-	float BeamInnerGlowPx            = 10.0f;  // 内辉光衰减半径（Slate px）
-	float BeamOuterBloomPx           = 24.0f;  // 外扩散 Bloom 半径（Slate px；同步驱动 VS Quad 膨胀）
-	float BeamMagnetRadiusPx         = 320.0f; // 鼠标磁吸响应半径（窗口像素）
-	float BeamFlowSpeed              = 0.40f;  // 流光动画速度
-	float BeamAmbientStrength        = 0.28f;  // 非仅近场模式下的环境常驻流光强度 (0..1)
-	uint8 BeamPalette                = LiquidGlassBeamPalette::Colorful;
-	bool bEnableBorderBeam           = false;  // 渲染参数默认关闭，由 UWallpaperGlassSettings（默认开启）填充
-	bool bBeamProximityOnly          = true;   // true = 仅鼠标近场激活并启用 VS 距离剔除；false = 叠加全图柔和环境流光
 };
 
 /**

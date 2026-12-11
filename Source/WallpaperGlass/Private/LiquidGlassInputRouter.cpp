@@ -1,10 +1,8 @@
 #include "LiquidGlassInputRouter.h"
 
 #include "Framework/Application/SlateApplication.h"
-#include "HAL/PlatformTime.h"
 #include "Input/Events.h"
 #include "InputCoreTypes.h"
-#include "PanelGlassFrameCoordinator.h"
 #include "SLiquidGlassNodeSurface.h"
 #include "WallpaperGlassSettings.h"
 #include "Widgets/SWindow.h"
@@ -116,26 +114,15 @@ bool FLiquidGlassInputRouter::HandleMouseMoveEvent(FSlateApplication& SlateApp, 
 	LastMouseScreenPos = ScreenPos;
 	bHasLastMouseScreenPos = true;
 
-	TSharedPtr<SWindow> Window;
-	FVector2f WindowPx = FVector2f::ZeroVector;
-	const bool bResolvedWindow = ResolveWindowPoint(SlateApp, ScreenPos, Window, WindowPx);
-
-	// Report pointer coordinates to panel records for Border Beam (even over empty graph canvas).
-	if (Settings->bEnableBorderBeam)
-	{
-		FPanelGlassFrameCoordinator::Get().NotifyPointerMoved(
-			bResolvedWindow ? Window.Get() : nullptr,
-			WindowPx,
-			FPlatformTime::Seconds());
-	}
-
 	if (Surfaces.Num() == 0)
 	{
 		return false;
 	}
 
+	TSharedPtr<SWindow> Window;
+	FVector2f WindowPx = FVector2f::ZeroVector;
 	TSharedPtr<SLiquidGlassNodeSurface> Under;
-	if (bResolvedWindow)
+	if (ResolveWindowPoint(SlateApp, ScreenPos, Window, WindowPx))
 	{
 		Under = FindTopSurface(Window.ToSharedRef(), WindowPx);
 	}
